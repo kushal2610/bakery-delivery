@@ -164,9 +164,9 @@ date and page numbers.
   can't be more than the invoice it's for. Only the admin can remove one.
   Unlocking an invoice keeps the credits that came off it.
 - **Find invoices** by date range (This week / Last week / This month or any
-  dates), store name and status. **Save PDF** / **Print** make one PDF of the
-  whole list as shown (oldest day first, each day in delivery order); the
-  button on one invoice saves just that invoice.
+  dates), store name and status. **Preview** / **Save PDF** / **Print** make
+  one PDF of the whole list as shown (oldest day first, each day in delivery
+  order); the buttons on one invoice do just that invoice.
 
 ### Payments and balances (admin)
 
@@ -188,10 +188,14 @@ date and page numbers.
 
 ### Sending invoices and statements
 
-- **📤 Share** on an invoice (Invoices tab): on a phone, a **Share** button
-  opens the phone's Share sheet (WhatsApp, email, Messages, …) with the PDF;
-  on a computer the PDF is saved for you to attach. The invoice is then marked
-  **Sent**.
+- **👁 Preview & send** on an invoice (Invoices tab) shows the invoice on
+  screen, every page, **without saving it**. From the preview: **📤 Share**
+  (phone: the Share sheet for WhatsApp, email, Messages, …; computer: the PDF
+  is saved for you to attach), **📄 Save** or **🖨 Print**. Sending saves the
+  invoice and marks it **Sent**. The file sent is exactly the one previewed;
+  if the order changed in the meantime, the app warns you to send it again.
+- **👁 Preview** above the list shows all the invoices in the list on screen
+  without saving them, with Print / Save from there.
 - **Statements** (Customers): a statement lists a store's **unpaid invoices
   in the dates chosen at the top**, with credits, what's been paid and the
   amount due, plus your bank details. By default the unpaid invoices are
@@ -199,8 +203,8 @@ date and page numbers.
   send just the statement).
   - **📄 Statement for the dates above** on a store: just that store.
   - **📤 Statements** at the top: one for every store that owes something in
-    those dates, each with its own Share/Save button (phones only open the
-    Share sheet one file per tap).
+    those dates, each with its own **Preview** and Share/Save button (phones
+    only open the Share sheet one file per tap).
 - **⬇ Invoices CSV / ⬇ Payments CSV** (Customers): the invoices or payments in
   the chosen dates, for your accountant or as a backup. Opens in Excel.
 

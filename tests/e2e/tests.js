@@ -324,32 +324,50 @@ window.runTests = async function () {
       Object.defineProperty(navigator, 'share', { configurable: true, value: async ({ files }) => { shared.push({ name: files[0].name, text: await files[0].text() }); } });
       try {
         await openInv();
-        // computer: no Share sheet, the PDF is saved and the invoice marked sent
+        const pagesShown = async n => until(() => document.querySelectorAll('#pdfPages canvas.pdf-page').length === n, 20000);
+        const actionLabels = () => [...document.querySelectorAll('#pdfActions button')].map(text);
+        // preview: every page on screen; nothing is saved
         window.canShareFiles = () => false;
-        await shareInvoice(k3);
+        const before = M.db.invoices.length;
+        await previewInvoice(k7);
+        ok('Preview: invoice shown on screen (pdf.js), not saved yet', !$('pdfViewer').hidden && await pagesShown(1)
+          && /not saved yet/.test($('pdfNote').textContent) && M.db.invoices.length === before
+          && JSON.stringify(actionLabels()) === JSON.stringify(['📤 Send (save PDF)', '📄 Save', '🖨 Print', 'Close']), [actionLabels(), $('pdfNote').textContent]);
+        runPreviewAction(3);
+        ok('Close: preview gone, still not saved', $('pdfViewer').hidden && M.db.invoices.length === before);
+        // computer: Send saves the previewed PDF and marks the invoice sent
+        await previewInvoice(k3);
+        await runPreviewAction(0);
         await until(() => M.db.invoices.find(i => i.store_id === 3).sent_at);
-        ok('computer: Share saves the invoice PDF and marks it sent', saved.length === 1 && saved[0].name === `invoice-${yymmdd}-003.pdf`
-          && !!M.db.invoices.find(i => i.store_id === 3).sent_at && $('shareSheet').hidden, saved.map(s => s.name));
+        ok('computer: Send saves the invoice PDF and marks it sent', saved.length === 1 && saved[0].name === `invoice-${yymmdd}-003.pdf`
+          && !!M.db.invoices.find(i => i.store_id === 3).sent_at && $('pdfViewer').hidden, saved.map(s => s.name));
         await loadInvoicesPage();
         ok('sent invoices show "Sent"', /Sent/.test(text(document.querySelector(`#invList [data-key="${k3}"]`))));
-        // phone: a Share button opens the Share sheet on its own tap
+        // phone: Share from the preview opens the Share sheet with that PDF
         window.canShareFiles = () => true;
-        await shareInvoice(`4|${D}`);
-        ok('phone: Share button for the invoice', !$('shareSheet').hidden && $('shareList').querySelectorAll('button').length === 1 && shared.length === 0);
-        await sharePdfItem(0);
-        ok('phone: Share sheet gets the invoice PDF; marked sent', shared.length === 1 && shared[0].name === `invoice-${yymmdd}-004.pdf`
-          && /Big Apple/.test(shared[0].text) && $('share-0').textContent === '✓ Done', shared.map(s => s.name));
+        await previewInvoice(`4|${D}`);
+        ok('phone: preview offers Share', actionLabels()[0] === '📤 Share' && shared.length === 0);
+        await runPreviewAction(0);
         await until(() => M.db.invoices.find(i => i.store_id === 4).sent_at);
-        closeShareSheet();
+        ok('phone: Share sheet gets the previewed invoice; marked sent', shared.length === 1 && shared[0].name === `invoice-${yymmdd}-004.pdf`
+          && /Big Apple/.test(shared[0].text) && !!M.db.invoices.find(i => i.store_id === 4).sent_at, shared.map(s => s.name));
+        // the whole list: preview without saving
+        await invoicesBulk('preview');
+        ok('Preview of the list: one page per invoice, nothing saved', await pagesShown(4) && M.db.invoices.length === before
+          && JSON.stringify(actionLabels()) === JSON.stringify(['🖨 Print', '📄 Save', 'Close']), actionLabels());
+        closePreview();
 
         // statements for everyone owing in the dates at the top
         setInvoiceView('customers');
         await loadCustomers();
         shared = [];
         await sendStatements();
-        ok('statements: one per store owing (2)', !$('shareSheet').hidden && $('shareList').querySelectorAll('.share-row').length === 2,
+        ok('statements: one per store owing (2), each with Preview and Share', !$('shareSheet').hidden && $('shareList').querySelectorAll('.share-row').length === 2
+          && /Preview/.test(text($('shareList'))),
           text($('shareList')));
-        await sharePdfItem(0);
+        previewPdfItem(0);
+        ok('statement preview: statement + its invoice', await pagesShown(2), document.querySelectorAll('#pdfPages canvas').length);
+        await runPreviewAction(0);
         const st = shared[0]?.text || '';
         const stPages = (st.match(/\/Type \/Page[^s]/g) || []).length;
         ok('statement PDF: title, unpaid invoice, amount due, then the invoice itself', /\(STATEMENT\)/.test(st) && st.includes(`(${yymmdd}-004)`)

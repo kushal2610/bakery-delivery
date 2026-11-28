@@ -373,37 +373,32 @@ function canShareFiles() {
 // items: [{ label, doc, filename, title, onSent }]
 function offerPdfs(title, items) {
   if (!items.length) { showToast('Nothing to send'); return; }
-  if (!canShareFiles() && items.length === 1) {  // computer, one file: just download it
-    savePdfFile(items[0].doc, items[0].filename);
-    items[0].onSent?.();
-    showToast('📄 PDF saved');
-    return;
-  }
   SHARE.items = items;
   document.getElementById('shareTitle').textContent = title;
   document.getElementById('shareList').innerHTML = items.map((it, i) => `<div class="share-row">
     <span>${safeText(it.label)}</span>
-    <button class="inv-btn" id="share-${i}" onclick="sharePdfItem(${i})">${canShareFiles() ? '📤 Share' : '📄 Save'}</button></div>`).join('');
+    <span class="share-btns"><button class="inv-btn" onclick="previewPdfItem(${i})">👁 Preview</button>
+    <button class="inv-btn" id="share-${i}" onclick="sharePdfItem(${i})">${canShareFiles() ? '📤 Share' : '📄 Save'}</button></span></div>`).join('');
   document.getElementById('shareSheet').hidden = false;
 }
 
 async function sharePdfItem(i) {
   const it = SHARE.items[i];
   if (!it) return;
-  if (canShareFiles()) {
-    const file = new File([it.doc.output('blob')], it.filename, { type: 'application/pdf' });
-    try {
-      await navigator.share({ files: [file], title: it.title });
-    } catch (e) {
-      if (e?.name === 'AbortError') return;  // closed the Share sheet
-      savePdfFile(it.doc, it.filename);
-    }
-  } else {
-    savePdfFile(it.doc, it.filename);
-  }
+  if (!(await sharePdfDoc(it.doc, it.filename, it.title))) return;
   const btn = document.getElementById(`share-${i}`);
   if (btn) btn.textContent = '✓ Done';
   it.onSent?.();
+}
+
+// Preview one file from the send list; Share from there
+function previewPdfItem(i) {
+  const it = SHARE.items[i];
+  if (!it) return;
+  showPreview(it.doc, it.label, '', [
+    { label: canShareFiles() ? '📤 Share' : '📄 Save', run: async () => { await sharePdfItem(i); closePreview(); } },
+    { label: 'Close', run: closePreview },
+  ]);
 }
 
 function closeShareSheet() {
@@ -411,23 +406,150 @@ function closeShareSheet() {
   SHARE.items = [];
 }
 
-// Invoices tab: share one invoice (saved first) and note that it was sent
-async function shareInvoice(key) {
+// ── PREVIEW ──────────────────────────────────────────────────────────────────
+// Shows a PDF on screen, every page, with what to do next (Share, Save, Print).
+// pdf.js is loaded only when needed, from cdnjs, checked against these hashes.
+const PDFJS = {
+  lib: { url: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
+         sri: 'sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e' },
+  worker: { url: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js',
+            sri: 'sha384-SnzOobpRMLXZ52iJvZm/C0fYw0OQemTXzTjIsdsfMcrCtCEe9qgzxTd3RSklO5x2' },
+};
+let _pdfjs = null;
+function loadPdfJs() {
+  _pdfjs ||= (async () => {
+    if (!window.pdfjsLib) {
+      await new Promise((resolve, reject) => {
+        const s = Object.assign(document.createElement('script'),
+          { src: PDFJS.lib.url, integrity: PDFJS.lib.sri, crossOrigin: 'anonymous', referrerPolicy: 'no-referrer' });
+        s.onload = resolve;
+        s.onerror = () => reject(new Error('Could not load the preview. Check the connection.'));
+        document.head.append(s);
+      });
+    }
+    // The worker is fetched with the same integrity check, then run from memory
+    const res = await fetch(PDFJS.worker.url, { integrity: PDFJS.worker.sri, referrerPolicy: 'no-referrer' });
+    if (!res.ok) throw new Error('Could not load the preview. Check the connection.');
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([await res.text()], { type: 'text/javascript' }));
+    return window.pdfjsLib;
+  })().catch(e => { _pdfjs = null; throw e; });
+  return _pdfjs;
+}
+
+const PREVIEW = { actions: [], seq: 0 };
+
+// actions: [{ label, run }] buttons under the preview; note: shown above the pages
+async function showPreview(doc, title, note, actions) {
+  const seq = ++PREVIEW.seq;
+  PREVIEW.actions = actions;
+  document.getElementById('pdfTitle').textContent = title;
+  document.getElementById('pdfNote').textContent = note || '';
+  document.getElementById('pdfNote').hidden = !note;
+  document.getElementById('pdfActions').innerHTML = actions.map((a, i) =>
+    `<button class="route-btn${i === 0 ? ' btn-dark' : ''}" onclick="runPreviewAction(${i})">${a.label}</button>`).join('');
+  const pages = document.getElementById('pdfPages');
+  pages.innerHTML = '<div class="inv-empty">Loading preview…</div>';
+  document.getElementById('pdfViewer').hidden = false;
+  try {
+    const lib = await loadPdfJs();
+    const pdf = await lib.getDocument({ data: new Uint8Array(doc.output('arraybuffer')) }).promise;
+    if (seq !== PREVIEW.seq) return;
+    pages.innerHTML = '';
+    const width = Math.min(pages.clientWidth - 24, 820);
+    for (let n = 1; n <= pdf.numPages; n++) {
+      const page = await pdf.getPage(n);
+      const base = page.getViewport({ scale: 1 });
+      const vp = page.getViewport({ scale: (width / base.width) * (window.devicePixelRatio || 1) });
+      const canvas = Object.assign(document.createElement('canvas'), { width: vp.width, height: vp.height, className: 'pdf-page' });
+      canvas.style.width = `${width}px`;
+      pages.append(canvas);
+      await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
+      if (seq !== PREVIEW.seq) return;
+    }
+  } catch (error) {
+    if (seq === PREVIEW.seq) pages.innerHTML = `<div class="inv-empty">⚠️ ${safeText(error.message || 'Could not show the preview')}</div>`;
+  }
+}
+
+function runPreviewAction(i) { return PREVIEW.actions[i]?.run(); }
+
+function closePreview() {
+  PREVIEW.seq++;
+  document.getElementById('pdfViewer').hidden = true;
+  document.getElementById('pdfPages').innerHTML = '';
+  PREVIEW.actions = [];
+}
+
+// Share a PDF: phone Share sheet, else saved. Must run straight from a tap
+// (phones refuse the Share sheet after waiting for the network). Returns false if cancelled.
+async function sharePdfDoc(doc, filename, title) {
+  if (canShareFiles()) {
+    const file = new File([doc.output('blob')], filename, { type: 'application/pdf' });
+    try {
+      await navigator.share({ files: [file], title });
+      return true;
+    } catch (e) {
+      if (e?.name === 'AbortError') return false;  // closed the Share sheet
+    }
+  }
+  savePdfFile(doc, filename);
+  showToast('📄 PDF saved: attach it to an email or message');
+  return true;
+}
+
+// Invoices tab: preview one invoice (not saved yet), then Share / Save / Print.
+// Sending saves it (and notes it as sent); the PDF shared is the one previewed.
+async function previewInvoice(key) {
   const x = invRow(key);
   if (!x || INV.busy) return;
   if (typeof window.jspdf === 'undefined') { showToast('PDF library loading, try again in a moment...'); return; }
   INV.busy = true;
   try {
-    if (!unpricedConfirm(x.inv ? 0 : x.unpriced)) return;
     const biz = await loadBusiness();
     if (!biz) return;
-    const [rec] = await invoiceRecs([{ storeId: x.storeId, date: x.date }], true);
+    const [rec] = await invoiceRecs([{ storeId: x.storeId, date: x.date }], false);
     if (!rec) { showToast('No order on this day'); return; }
     const doc = await invoicesPdf([rec], biz, `Invoice ${rec.no}`);
-    offerPdfs(`Invoice ${rec.no} · ${rec.store.name}`, [{
-      label: `${rec.store.name} · ${money(rec.total - creditsTotal(rec))}`, doc, filename: `invoice-${rec.no}.pdf`, title: `Invoice ${rec.no}`,
-      onSent: async () => { if (rec.invoiceId) await sb.rpc('mark_invoices_sent', { p_ids: [rec.invoiceId] }); loadInvoicesPage(); },
-    }]);
+    const filename = `invoice-${rec.no}.pdf`;
+    const note = rec.invoiceId ? '' : isTracked(rec.date)
+      ? 'Preview: not saved yet. Sharing, saving or printing saves it (then it keeps these amounts).' : '';
+    showPreview(doc, `${rec.store.name} · ${rec.no}`, note, [
+      { label: canShareFiles() ? '📤 Share' : '📤 Send (save PDF)', run: async () => {
+        if (!(await sharePdfDoc(doc, filename, `Invoice ${rec.no}`))) return;  // straight from the tap
+        closePreview();
+        await saveSentInvoice(rec);
+      } },
+      { label: '📄 Save', run: async () => { closePreview(); await invoicePdf(key); } },
+      { label: '🖨 Print', run: async () => { closePreview(); await printInvoiceRows([x]); } },
+      { label: 'Close', run: closePreview },
+    ]);
+  } catch (error) {
+    showToast('⚠️ ' + friendlyError(error));
+  } finally { INV.busy = false; }
+}
+
+// After an invoice was shared: save it (if tracked) and note that it was sent.
+// Warns if the order changed between the preview and saving.
+async function saveSentInvoice(rec) {
+  try {
+    const [saved] = await invoiceRecs([{ storeId: rec.storeId, date: rec.date }], true);
+    if (saved?.invoiceId) await sb.rpc('mark_invoices_sent', { p_ids: [saved.invoiceId] });
+    if (saved && Math.abs((saved.total - creditsTotal(saved)) - (rec.total - creditsTotal(rec))) > 0.004) {
+      showToast('⚠️ The order changed while sending: the saved invoice differs from the one sent. Send it again.');
+    }
+  } catch (error) {
+    showToast('⚠️ Sent, but not saved: ' + friendlyError(error));
+  }
+  await loadInvoicesPage();
+}
+
+async function printInvoiceRows(rows) {
+  if (INV.busy) return;
+  INV.busy = true;
+  try {
+    const x = rows[0];
+    await invoiceRowsPdf(rows, 'print', rows.length === 1 ? `invoice-${x.no}.pdf` : `invoices-${INV.from}-to-${INV.to}.pdf`,
+      rows.length === 1 ? `Invoice ${x.no}` : `Invoices ${auDate(INV.from)} – ${auDate(INV.to)}`);
     await loadInvoicesPage();
   } catch (error) {
     showToast('⚠️ ' + friendlyError(error));
@@ -829,8 +951,8 @@ function invoiceDetail(x) {
       <button class="inv-btn" onclick="addCredit('${x.key}')">Give credit</button>
     </div>` : ''}
     <div class="inv-actions">
-      ${x.live != null || x.inv ? `<button class="inv-btn" onclick="invoicePdf('${x.key}')">📄 Save PDF</button>
-        <button class="inv-btn" onclick="shareInvoice('${x.key}')">📤 Share</button>` : ''}
+      ${x.live != null || x.inv ? `<button class="inv-btn" onclick="previewInvoice('${x.key}')">👁 Preview &amp; send</button>
+        <button class="inv-btn" onclick="invoicePdf('${x.key}')">📄 Save PDF</button>` : ''}
       ${isAdmin() && x.inv ? `<button class="inv-btn" onclick="unlockInvoice('${x.key}')">🔓 Unlock</button>` : ''}
     </div>
   </div>`;
@@ -912,7 +1034,23 @@ async function invoicesBulk(mode) {
     // Oldest day first; each day in delivery order (the list shows newest first)
     const days = [...new Set(rows.map(x => x.date))].sort();
     const ordered = days.flatMap(d => rows.filter(x => x.date === d));
-    await invoiceRowsPdf(ordered, mode, `invoices-${INV.from}-to-${INV.to}.pdf`, `Invoices ${auDate(INV.from)} – ${auDate(INV.to)}`);
+    const title = `Invoices ${auDate(INV.from)} – ${auDate(INV.to)}`;
+    if (mode === 'preview') {  // nothing is saved until Save or Print
+      const withOrders = ordered.filter(x => x.live != null || x.inv);
+      if (!withOrders.length) { showToast('No invoices to show'); return; }
+      const biz = await loadBusiness();
+      if (!biz) return;
+      const recs = await invoiceRecs(withOrders.map(x => ({ storeId: x.storeId, date: x.date })), false);
+      const unsaved = recs.filter(r => !r.invoiceId && isTracked(r.date)).length;
+      showPreview(await invoicesPdf(recs, biz, title), `${recs.length} invoice${recs.length === 1 ? '' : 's'}`,
+        unsaved ? `Preview: ${unsaved} not saved yet. Saving or printing saves them.` : '', [
+          { label: '🖨 Print', run: () => { closePreview(); invoicesBulk('print'); } },
+          { label: '📄 Save', run: () => { closePreview(); invoicesBulk('save'); } },
+          { label: 'Close', run: closePreview },
+        ]);
+      return;
+    }
+    await invoiceRowsPdf(ordered, mode, `invoices-${INV.from}-to-${INV.to}.pdf`, title);
     await loadInvoicesPage();
   } catch (error) {
     showToast('⚠️ ' + friendlyError(error));

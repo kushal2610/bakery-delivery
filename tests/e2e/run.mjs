@@ -133,7 +133,14 @@ await evaluate(`(async () => {
   await new Promise(r => setTimeout(r, 200));
 })()`);
 await shot('customers-admin.png');
-await evaluate(`(async () => { setInvoiceView('invoices'); window.scrollTo(0, 0); })()`);
+await evaluate(`(async () => {
+  setInvoiceView('invoices'); window.scrollTo(0, 0); await loadInvoicesPage();
+  await previewInvoice('7|' + currentDate);
+  const t = Date.now(); while (!document.querySelector('#pdfPages canvas') && Date.now() - t < 20000) await new Promise(r => setTimeout(r, 100));
+  await new Promise(r => setTimeout(r, 500));
+})()`);
+await shot('preview.png');
+await evaluate(`closePreview()`);
 // The invoices PDF exactly as the app makes it
 const pdfB64 = await evaluate(`(async () => {
   closeStoreModal(); window.confirm = () => true;
