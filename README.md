@@ -209,8 +209,49 @@ date and page numbers.
   the chosen dates, for your accountant or as a backup. Opens in Excel.
 
 **Keep records.** Australian businesses must keep invoices for 5 years. The
-Supabase free plan has no automatic backups, so export both CSVs regularly
-(for example each month) and keep them, or upgrade to a plan with backups.
+Supabase free plan has no automatic backups: set up the monthly Google Drive
+backup below.
+
+## Monthly backup to Google Drive
+
+[backup/drive-backup.gs](backup/drive-backup.gs) is a Google Apps Script that
+runs in your own Google account. On the 1st of every month (3 am Sydney time) it
+copies **every table** (stores, orders, prices, invoices, credits, payments, …)
+into a new folder **Bakery backups / Backup YYYY-MM-DD** in your Google Drive,
+one CSV file per table, and emails you a short summary. Old backups are kept.
+If a backup fails, Google emails you the error.
+
+Set up once (about 10 minutes):
+
+1. **Make a key for the backup.** Supabase → **Project Settings → API Keys** →
+   **Secret keys** → **Add new secret key**, name it `drive-backup`, and copy
+   it (it starts with `sb_secret_`). Older projects without "Secret keys" use
+   the `service_role` key on the same page. This key can read everything:
+   never put it in `index.html`, on GitHub or in a message.
+2. **Make the script.** Go to [script.google.com](https://script.google.com),
+   signed in to the Google account whose Drive should hold the backups →
+   **New project**. Name it "Bakery backup", delete what's in the editor,
+   paste the whole of `backup/drive-backup.gs`, and press **Save** (💾).
+3. **Add the settings.** **Project Settings** (⚙, left) → **Script
+   properties** → **Add script property** twice:
+   - `SUPABASE_URL` = your project URL (the one in `index.html`, e.g.
+     `https://abcd.supabase.co`)
+   - `SUPABASE_SECRET_KEY` = the key from step 1
+
+   Then **Save script properties**.
+4. **Start it.** Back in the **Editor** (‹›), choose `setUpMonthlyBackup` in
+   the function list at the top → **Run**. Google asks you to allow access to
+   Drive, email and outside connections. If it says "Google hasn't verified
+   this app", that's because it's your own script: **Advanced → Go to Bakery
+   backup**. It makes the first backup straight away; check your Drive and
+   email.
+
+To back up at any other time, run `backupNow`. To stop, delete the trigger
+(⏰ **Triggers**, left) or delete the `drive-backup` key in Supabase.
+
+**Restoring:** each backup folder has a README.txt with the steps: run
+`supabase/schema.sql` on an empty database, then import the CSV files in
+Supabase → Table Editor in the order listed.
 
 ## Production check
 

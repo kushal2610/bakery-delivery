@@ -7,6 +7,7 @@ cd tests
 npm install          # once: installs PGlite (Postgres in Node)
 npm run test:db      # database rules in ../supabase/schema.sql
 npm run test:app     # the app in headless Chrome, against a fake Supabase
+npm run test:backup  # the Google Drive backup script (../backup/drive-backup.gs)
 ```
 
 - `db.test.mjs` runs `schema.sql` on a real Postgres engine (PGlite), with a

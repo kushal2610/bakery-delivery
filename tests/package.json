@@ -6,7 +6,8 @@
   "scripts": {
     "test:db": "node db.test.mjs",
     "test:app": "node e2e/run.mjs",
-    "test": "node db.test.mjs && node e2e/run.mjs"
+    "test:backup": "node backup.test.mjs",
+    "test": "node db.test.mjs && node backup.test.mjs && node e2e/run.mjs"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.3.7"
