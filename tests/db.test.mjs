@@ -251,13 +251,19 @@ ok('nobody writes invoices directly', !!(await as(db, 'admin', `insert into publ
 ok('every role reads invoices; no role reads none', await count('driver', 'select * from public.invoices') === 2
   && await count('baker', 'select * from public.invoice_lines') === 3 && await count('nobody', 'select * from public.invoices') === 0);
 
-// Credits
-const addCredit = `insert into public.invoice_credits (store_id, delivery_date, amount, reason) values ($1, $2, $3, $4) returning id::int`;
-const cr = await as(db, 'baker', addCredit, [7, today, 5, '2 packs returned']);
+// Credits: given to a store, they wait for its next invoice that isn't saved yet
+const addCredit = `insert into public.invoice_credits (store_id, amount, reason, for_number) values ($1, $2, $3, $4) returning id::int`;
+const credit = async id => (await db.query(`select delivery_date::text d, given_on::text g, updated_by from public.invoice_credits where id = $1`, [id])).rows[0];
+const cr = await as(db, 'baker', addCredit, [7, 5, '2 packs returned', i7.number]);
 ok('baker gives a credit', !cr.error && cr.rows.length === 1, cr);
-ok('credit stamped with the baker', (await db.query('select updated_by from public.invoice_credits')).rows[0].updated_by === U.baker);
-ok('driver cannot give a credit', !!(await as(db, 'driver', addCredit, [7, today, 5, 'x'])).error);
-ok('credit must be more than $0', !!(await as(db, 'admin', addCredit, [7, today, 0, 'x'])).error);
+ok('credit waits (no invoice yet), given today, stamped with the baker', (await credit(cr.rows[0].id)).d === null
+  && (await credit(cr.rows[0].id)).g === today && (await credit(cr.rows[0].id)).updated_by === U.baker, await credit(cr.rows[0].id));
+ok('a credit can\'t be put on an invoice directly', !!(await as(db, 'admin',
+  `insert into public.invoice_credits (store_id, delivery_date, amount) values (7, $1, 5)`, [today])).error);
+await issue('admin', today);
+ok('today\'s invoice was already saved: the credit keeps waiting', (await credit(cr.rows[0].id)).d === null);
+ok('driver cannot give a credit', !!(await as(db, 'driver', addCredit, [7, 5, 'x', ''])).error);
+ok('credit must be more than $0', !!(await as(db, 'admin', addCredit, [7, 0, 'x', ''])).error);
 ok('credits cannot be edited', !!(await as(db, 'admin', `update public.invoice_credits set amount = 1`)).error);
 const bd = await as(db, 'baker', `delete from public.invoice_credits returning id`);
 ok('baker cannot remove a credit', !bd.error && bd.rows.length === 0);
@@ -266,10 +272,24 @@ ok('baker cannot remove a credit', !bd.error && bd.rows.length === 0);
 ok('baker cannot unlock', /Only admins/.test((await as(db, 'baker', 'select public.unlock_invoice($1)', [i7.id])).error || ''));
 ok('admin unlocks', !(await as(db, 'admin', 'select public.unlock_invoice($1)', [i7.id])).error
   && (await db.query('select count(*)::int n from public.invoices where store_id = 7')).rows[0].n === 0);
-ok('unlocking keeps the credit', (await db.query('select count(*)::int n from public.invoice_credits where store_id = 7')).rows[0].n === 1);
 const re = await issue('admin', today, [7]);
 ok('re-issued invoice follows the changed order (20 × $13 + $2 levy)', re.rows?.length === 1 && re.rows[0].t === 262, re.rows);
-ok('admin removes a credit', (await as(db, 'admin', `delete from public.invoice_credits returning id`)).rows?.length === 1);
+ok('the waiting credit comes off that (next unsaved) invoice; still stamped with the baker',
+  (await credit(cr.rows[0].id)).d === today && (await credit(cr.rows[0].id)).updated_by === U.baker, await credit(cr.rows[0].id));
+await as(db, 'admin', 'select public.unlock_invoice($1)', [re.rows[0].id]);
+await issue('admin', today, [7]);
+ok('unlocking and re-saving keeps the credit on that invoice', (await credit(cr.rows[0].id)).d === today);
+// A credit given after a delivery waits for a later one
+const tomorrow = addDaysIso(today, 1);
+await as(db, 'admin', upQty, [tomorrow, 7, 1, 1]);
+const later = (await db.query(`insert into public.invoice_credits (store_id, amount, given_on) values (7, 1, $1) returning id::int`, [addDaysIso(today, 2)])).rows[0].id;
+const soon = (await as(db, 'admin', addCredit, [7, 2, 'stale', ''])).rows[0].id;
+await issue('admin', tomorrow, [7]);
+ok('next invoice takes credits given up to its date, not later ones', (await credit(soon)).d === tomorrow && (await credit(later)).d === null);
+await db.query(`delete from public.invoice_credits where id in ($1, $2)`, [soon, later]);
+await db.query(`delete from public.invoices where store_id = 7 and delivery_date = $1`, [tomorrow]);
+await as(db, 'admin', upQty, [tomorrow, 7, 1, 0]);
+ok('admin removes a credit', (await as(db, 'admin', `delete from public.invoice_credits where id = $1 returning id`, [cr.rows[0].id])).rows?.length === 1);
 
 // Order value per store and day (not-issued invoices, changed orders)
 const sdt = async who => (await as(db, who, `select store_id::int s, subtotal::float8 sub, unpriced from public.store_day_totals($1, $1) order by 1`, [today])).rows;
@@ -296,10 +316,14 @@ const p2 = await as(db, 'admin', addPay, [8, today, 30, 'online', 'Bank ref 123'
 ok('overpaid: invoice paid, store in credit (owing below 0)', (await bal('admin'))[1].b === 0 && (await acct('admin')).w === -7, await acct('admin'));
 ok('deleting a payment recalculates', !(await as(db, 'admin', `delete from public.customer_payments where id = $1`, [p2.rows[0].id])).error
   && (await bal('admin'))[1].b === 23);
-await as(db, 'baker', addCredit, [8, today, 3, 'late']);
+await db.query(`insert into public.invoice_credits (store_id, delivery_date, amount, reason) values (8, $1, 3, 'late')`, [today]);
 ok('a credit reduces the invoice balance', (await bal('admin'))[1].c === 3 && (await bal('admin'))[1].b === 20, await bal('admin'));
 ok('store account: opening, invoiced, credits, paid, owing, oldest unpaid', JSON.stringify(await acct('admin'))
   === JSON.stringify({ o: 50, i: 33, c: 3, p: 60, w: 20, u: today }), await acct('admin'));
+await as(db, 'baker', addCredit, [8, 4, 'returned', i8.number]);
+ok('waiting credit shows on the account but is not taken off yet', (await as(db, 'admin', 'select waiting_credits::float8 w, owing::float8 o from public.store_accounts() where store_id = 8')).rows[0].w === 4
+  && (await acct('admin')).w === 20);
+await db.query('delete from public.invoice_credits where delivery_date is null');
 ok('date range filters invoices, keeps the opening balance', (await bal('admin', 8, addDaysIso(today, 1), null)).map(r => r.number).join() === 'Opening balance');
 ok('editing a payment recalculates', !(await as(db, 'admin', `update public.customer_payments set amount = 80 where id = $1`, [p1.rows[0].id])).error
   && (await bal('admin'))[1].b === 0 && (await acct('admin')).w === 0);

@@ -27,10 +27,14 @@ const storeById = id => STORES.find(s => s.id === Number(id))
 const productOrder = id => { const i = PRODUCTS.findIndex(p => Number(p.id) === Number(id)); return i < 0 ? 1e9 + Number(id) : i; };
 const productName = id => PRODUCTS.find(p => Number(p.id) === Number(id))?.name || `Product #${id}`;
 const creditsTotal = rec => rec.credits.reduce((sum, c) => sum + c.amount, 0);
+// A credit as the app uses it. waiting = not on an invoice yet: it comes off
+// the store's next invoice that isn't saved (printed/shared) yet.
+const creditOf = c => ({ id: c.id, storeId: Number(c.store_id), amount: Number(c.amount), reason: c.reason || '',
+  forNo: c.for_number || '', givenOn: c.given_on || null, waiting: c.delivery_date == null });
 
 // ── INVOICE RECORDS ──────────────────────────────────────────────────────────
 // { storeId, date, no, store, invoiceId (null = not issued), lines, subtotal,
-//   charges: [{label, amount}], credits: [{id, amount, reason}], total, paymentMode }
+//   charges: [{label, amount}], credits: [creditOf()], total, paymentMode }
 
 function issuedRec(inv, lineRows, credits) {
   const charges = [];
@@ -65,6 +69,13 @@ async function loadAccountsStart() {
   if (!error) ACCOUNTS_START = data?.accounts_start || null;
 }
 
+// Of some not-yet-saved invoices ({storeId, date}), the one a waiting credit
+// will come off: the store's earliest on or after the day it was given
+// (the same rule issue_invoices() uses when it saves them in date order)
+const waitingTarget = (c, unsaved) => unsaved
+  .filter(u => u.storeId === c.storeId && (!c.givenOn || u.date >= c.givenOn))
+  .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))[0] || null;
+
 // Invoice records for [{storeId, date}], in that order (stores without
 // orders are left out). With `issue`, tracked ones are saved first.
 async function invoiceRecs(keys, issue) {
@@ -77,12 +88,13 @@ async function invoiceRecs(keys, issue) {
       if (error) throw error;
     }
   }
-  const [inv, cr] = await Promise.all([
+  const [inv, cr, wt] = await Promise.all([
     sb.from('invoices').select('*').gte('delivery_date', from).lte('delivery_date', to),
     sb.from('invoice_credits').select('*').gte('delivery_date', from).lte('delivery_date', to),
+    sb.from('invoice_credits').select('*').is('delivery_date', null),
   ]);
   // Before schema.sql is re-run these tables don't exist: invoices are worked out as before
-  const invoices = inv.error ? [] : inv.data, credits = cr.error ? [] : cr.data;
+  const invoices = inv.error ? [] : inv.data, credits = cr.error ? [] : cr.data, waiting = wt.error ? [] : wt.data.map(creditOf);
   const key = (s, d) => `${Number(s)}|${d}`;
   const issued = new Map(invoices.map(i => [key(i.store_id, i.delivery_date), i]));
   const ids = keys.map(k => issued.get(key(k.storeId, k.date))?.id).filter(Boolean);
@@ -99,12 +111,15 @@ async function invoiceRecs(keys, issue) {
     if (error) throw error;
     live[d] = data || [];
   }
+  // Not saved yet (a preview): waiting credits show where they'll come off
+  const unsaved = keys.filter(k => !issued.has(key(k.storeId, k.date)) && isTracked(k.date));
+  const target = new Map(waiting.map(c => [c, waitingTarget(c, unsaved)]));
   return keys.map(k => {
-    const cs = credits.filter(c => key(c.store_id, c.delivery_date) === key(k.storeId, k.date))
-      .map(c => ({ id: c.id, amount: Number(c.amount), reason: c.reason || '' }));
+    const cs = credits.filter(c => key(c.store_id, c.delivery_date) === key(k.storeId, k.date)).map(creditOf);
     const i = issued.get(key(k.storeId, k.date));
     if (i) return issuedRec(i, lineRows.filter(l => l.invoice_id === i.id), cs);
     const rows = (live[k.date] || []).filter(r => Number(r.store_id) === k.storeId);
+    cs.push(...waiting.filter(c => target.get(c) === k));
     return rows.length ? liveRec(k.storeId, k.date, rows, cs) : null;
   }).filter(Boolean);
 }
@@ -123,7 +138,7 @@ function invoiceData(rec, biz) {
     sums: [
       ['Sub-total', rec.subtotal],
       ...rec.charges.map(c => [c.label, c.amount]),
-      ...rec.credits.map(c => [c.reason ? `Credit: ${c.reason}` : 'Credit', -c.amount]),
+      ...rec.credits.map(c => [`Credit${c.reason ? ': ' + c.reason : ''}${c.forNo ? ` (inv ${c.forNo})` : ''}`, -c.amount]),
       ['Tax (GST-free)', 0],
     ],
     due: cents(rec.total - creditsTotal(rec)),
@@ -658,6 +673,7 @@ async function loadInvoicesPage() {
     sb.from('business_settings').select('accounts_start').eq('id', 1).maybeSingle(),
     sb.from('invoices').select('*').gte('delivery_date', from).lte('delivery_date', to),
     sb.from('invoice_credits').select('*').gte('delivery_date', from).lte('delivery_date', to),
+    sb.from('invoice_credits').select('*').is('delivery_date', null),
     sb.rpc('store_day_totals', { p_from: from, p_to: to }),
     isAdmin() ? sb.rpc('invoice_balances', { p_from: from, p_to: to, p_store: null }) : Promise.resolve({ data: [], error: null }),
   ]);
@@ -670,7 +686,7 @@ async function loadInvoicesPage() {
     list.innerHTML = '<div class="inv-empty">⚠️ Invoices need the latest database update: re-run supabase/schema.sql.</div>';
     return;
   }
-  const [st, inv, cr, dt, bal] = results.map(r => r.data);
+  const [st, inv, cr, wt, dt, bal] = results.map(r => r.data);
   const balById = new Map((bal || []).filter(b => b.invoice_id != null).map(b => [Number(b.invoice_id), b]));
   ACCOUNTS_START = st?.accounts_start || null;
 
@@ -682,7 +698,12 @@ async function loadInvoicesPage() {
   };
   (dt || []).forEach(r => Object.assign(row(r.store_id, r.delivery_date), { live: Number(r.subtotal), unpriced: Number(r.unpriced) || 0 }));
   (inv || []).forEach(i => { row(i.store_id, i.delivery_date).inv = i; });
-  (cr || []).forEach(c => row(c.store_id, c.delivery_date).credits.push({ id: c.id, amount: Number(c.amount), reason: c.reason || '' }));
+  (cr || []).forEach(c => row(c.store_id, c.delivery_date).credits.push(creditOf(c)));
+  // Waiting credits show on the store's earliest invoice here that isn't saved
+  // yet (from the day given): that's where they'll come off
+  INV.waiting = (wt || []).map(creditOf);
+  const drafts = [...map.values()].filter(x => !x.inv && x.live != null && isTracked(x.date));
+  INV.waiting.forEach(c => { waitingTarget(c, drafts)?.credits.push(c); });
   const order = new Map([...STORES].sort((a, b) => routeOf(a) - routeOf(b) || bySeq(a, b)).map((s, i) => [s.id, i]));
   INV.rows = [...map.values()].map(x => {
     x.store = storeById(x.storeId);
@@ -780,6 +801,8 @@ function renderInvoiceList() {
 
 function invoiceDetail(x) {
   const canCredit = isAdmin() || profile.role === 'baker';
+  const shown = new Set(x.credits.map(c => c.id));
+  const waitingElsewhere = (INV.waiting || []).filter(c => c.storeId === x.storeId && !shown.has(c.id));
   const notes = [];
   if (x.changed) notes.push('⚠️ The order changed after this invoice was issued; it keeps the saved amounts. Add a credit'
     + (isAdmin() ? ', or unlock it so it follows the order again.' : ', or ask an admin to unlock it.'));
@@ -790,15 +813,20 @@ function invoiceDetail(x) {
     ${notes.map(n => `<div class="inv-note">${n}</div>`).join('')}
     <div class="inv-lines">
       <div><span>Total</span><span>${money(x.total)}</span></div>
-      ${x.credits.map(c => `<div class="inv-credit"><span>Credit${c.reason ? ': ' + safeText(c.reason) : ''}</span>
+      ${x.credits.map(c => `<div class="inv-credit"><span>Credit${c.reason ? ': ' + safeText(c.reason) : ''}${c.forNo
+        ? ` <span class="m">(inv ${safeText(c.forNo)})</span>` : ''}${c.waiting ? ' <span class="m">· comes off when this is saved</span>' : ''}</span>
         <span>−${money(c.amount)}${isAdmin() ? ` <button class="inv-x" onclick="deleteCredit(${Number(c.id)})" aria-label="Remove credit">✕</button>` : ''}</span></div>`).join('')}
       ${x.payStatus ? `<div><span>Paid</span><span>−${money(x.paid)}</span></div>` : ''}
       <div class="inv-net"><span>Balance</span><span>${money(x.payStatus ? x.balance : x.net)}</span></div>
     </div>
-    ${canCredit ? `<div class="inv-credit-form">
+    ${waitingElsewhere.length ? `<div class="inv-note">Credit waiting for this store's next invoice: ${waitingElsewhere
+      .map(c => `${money(c.amount)}${c.reason ? ' ' + safeText(c.reason) : ''}`).join(', ')}</div>` : ''}
+    ${canCredit ? `<div class="inv-h">Give a credit</div>
+    <div class="inv-hint">It comes off this store's next invoice that isn't printed or sent yet.</div>
+    <div class="inv-credit-form">
       <input type="number" inputmode="decimal" step="0.01" min="0" id="crAmount" placeholder="Credit $">
       <input type="text" id="crReason" maxlength="200" placeholder="Reason, e.g. 2 packs returned">
-      <button class="inv-btn" onclick="addCredit('${x.key}')">Add credit</button>
+      <button class="inv-btn" onclick="addCredit('${x.key}')">Give credit</button>
     </div>` : ''}
     <div class="inv-actions">
       ${x.live != null || x.inv ? `<button class="inv-btn" onclick="invoicePdf('${x.key}')">📄 Save PDF</button>
@@ -821,12 +849,13 @@ async function addCredit(key) {
   const amount = cents(parseFloat(document.getElementById('crAmount').value));
   const reason = document.getElementById('crReason').value.trim();
   if (!(amount > 0)) { showToast('Enter the credit amount'); return; }
-  if (amount > x.net + 0.004) { showToast(`A credit can't be more than ${money(x.net)}`); return; }
+  if (amount > x.total + 0.004) { showToast(`A credit can't be more than this invoice (${money(x.total)})`); return; }
   INV.busy = true;
   try {
-    const res = await dbCall(sb.from('invoice_credits').insert({ store_id: x.storeId, delivery_date: x.date, amount, reason }));
+    // Waiting until the store's next invoice is saved (see issue_invoices)
+    const res = await dbCall(sb.from('invoice_credits').insert({ store_id: x.storeId, amount, reason, for_number: x.no }));
     if (!res.ok) return;
-    showToast(`Credit of ${money(amount)} added ✓`);
+    showToast(`Credit of ${money(amount)} saved: it comes off ${x.store.name}'s next invoice ✓`);
     await loadInvoicesPage();
   } finally { INV.busy = false; }
 }
@@ -918,7 +947,7 @@ async function loadCustomers() {
   CUST.rows = STORES.filter(s => !s.archived || acct.has(s.id)).map(s => {
     const a = acct.get(s.id) || {};
     return { store: s, storeId: s.id, opening: n(a.opening), invoiced: n(a.invoiced), credits: n(a.credits), paid: n(a.paid),
-      owing: cents(n(a.owing)), oldestUnpaid: a.oldest_unpaid || null, lastPayment: a.last_payment || null };
+      owing: cents(n(a.owing)), oldestUnpaid: a.oldest_unpaid || null, lastPayment: a.last_payment || null, waitingCredits: n(a.waiting_credits) };
   }).sort((a, b) => b.owing - a.owing || (order.get(a.storeId) ?? 1e9) - (order.get(b.storeId) ?? 1e9));
   if (CUST.open) await loadCustomerDetail(CUST.open);
   renderCustomers();
@@ -970,6 +999,7 @@ function customerDetail(x) {
       ${x.opening ? `<div><span>Opening balance</span><span>${money(x.opening)}</span></div>` : ''}
       <div><span>Invoiced</span><span>${money(x.invoiced)}</span></div>
       ${x.credits ? `<div class="inv-credit"><span>Credits</span><span>−${money(x.credits)}</span></div>` : ''}
+      ${x.waitingCredits ? `<div class="inv-credit"><span>Credit waiting for the next invoice</span><span>${money(x.waitingCredits)}</span></div>` : ''}
       <div><span>Paid</span><span>−${money(x.paid)}</span></div>
       <div class="inv-net"><span>${x.owing < -0.004 ? 'In credit' : 'Owing'}</span><span>${money(Math.abs(x.owing))}</span></div>
     </div>

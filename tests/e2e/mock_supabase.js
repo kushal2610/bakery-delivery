@@ -104,7 +104,7 @@
     const existing = op !== 'insert' && db[t].find(r => samePk(t, r, v));
     if (existing) { Object.assign(existing, v); emit(t, existing); if (t === 'prices') afterPriceChange(existing.product_id); return existing; }
     const defaults = t === 'stores' ? { archived: false, route: 1, contact_name: '', phone: '', abn: '' } : t === 'products' ? { archived: false }
-      : t === 'invoice_credits' ? { reason: '', created_at: new Date().toISOString(), updated_by: session?.user.id }
+      : t === 'invoice_credits' ? { reason: '', for_number: '', delivery_date: null, given_on: today(), created_at: new Date().toISOString(), updated_by: session?.user.id }
       : t === 'customer_payments' ? { method: 'cash', reference: '', updated_by: session?.user.id } : {};
     const row = { ...defaults, ...v };
     if (nextId[t] && row.id == null) row.id = nextId[t]++;
@@ -164,7 +164,7 @@
         rows = (DELETE[t] ?? WRITE[t] ?? []).includes(me) ? db[t].filter(match) : [];
         rows.forEach(r => { db[t].splice(db[t].indexOf(r), 1); emit(t, r, true); if (t === 'prices') afterPriceChange(r.product_id); });
       } else {
-        if (!mayWrite) return { data: null, error: rlsError() };
+        if (!mayWrite || (t === 'invoice_credits' && this.vals.some(v => v.delivery_date != null))) return { data: null, error: rlsError() };
         rows = [];
         for (const v of this.vals) {
           if (badValue(v, t)) return { data: null, error: { message: 'violates check constraint' } };
@@ -232,7 +232,7 @@
         if (name === 'store_accounts') {
           if (me !== 'admin') return { data: [], error: null };
           const by = {};
-          const acc = id => by[id] ||= { store_id: id, opening: 0, invoiced: 0, credits: 0, paid: 0, net: 0, oldest_unpaid: null, last_payment: null };
+          const acc = id => by[id] ||= { store_id: id, opening: 0, invoiced: 0, credits: 0, paid: 0, net: 0, oldest_unpaid: null, last_payment: null, waiting_credits: 0 };
           balances().forEach(r => {
             const a = acc(r.store_id);
             if (r.invoice_id == null) a.opening += r.total; else a.invoiced += r.total;
@@ -243,6 +243,7 @@
             const a = acc(p.store_id); a.paid += p.amount;
             if (!a.last_payment || p.paid_on > a.last_payment) a.last_payment = p.paid_on;
           });
+          db.invoice_credits.filter(c => c.delivery_date == null).forEach(c => { acc(c.store_id).waiting_credits += Number(c.amount); });
           return { data: Object.values(by).map(a => ({ ...a, owing: cents(a.net - a.paid) })), error: null };
         }
         if (name === 'store_day_totals') {
@@ -274,6 +275,7 @@
                 subtotal: sub, freight: fr, fuel_levy: s.fuel_levy, total: cents(sub + fr + s.fuel_levy),
                 payment_mode: db.stores.find(x => x.id === storeId).payment_mode, issued_at: new Date().toISOString(), sent_at: null };
               db.invoices.push(inv);
+              db.invoice_credits.filter(c => c.store_id === storeId && c.delivery_date == null && c.given_on <= d).forEach(c => { c.delivery_date = d; });
               ls.forEach(l => db.invoice_lines.push({ invoice_id: inv.id, product_id: l.product_id,
                 product_name: db.products.find(p => p.id === l.product_id).name, qty: l.qty, unit_price: l.unit_price,
                 amount: cents(l.qty * (l.unit_price || 0)) }));

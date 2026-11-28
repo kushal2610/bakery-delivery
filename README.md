@@ -154,10 +154,15 @@ date and page numbers.
   invoice is flagged **Order changed** and still prints as saved. Fix it with
   a credit, or (admin) **Unlock** it so it follows the order again until it's
   next printed. Route → Print invoices also warns before printing these.
-- **Credits** (admin and baker): open an invoice, type the amount and a reason
-  (e.g. "2 packs returned"). Credits print on the invoice and reduce its
-  balance. A credit can't be more than the balance. Only the admin can remove
-  one. Unlocking keeps the credits.
+- **Credits** (admin and baker): open the invoice the credit is for, type the
+  amount and a reason (e.g. "2 packs returned") and tap **Give credit**. The
+  credit comes off the store's **next invoice that isn't printed or sent
+  yet**: if that day's invoice is already printed, it waits for the next
+  delivery. It prints there as "Credit: 2 packs returned (inv 261125-003)" and
+  reduces that invoice's balance. Until then it shows as **waiting** (on the
+  store's next unprinted invoice in the list, and in Customers). A credit
+  can't be more than the invoice it's for. Only the admin can remove one.
+  Unlocking an invoice keeps the credits that came off it.
 - **Find invoices** by date range (This week / Last week / This month or any
   dates), store name and status. **Save PDF** / **Print** make one PDF of the
   whole list as shown (oldest day first, each day in delivery order); the

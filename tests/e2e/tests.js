@@ -210,19 +210,30 @@ window.runTests = async function () {
       && /Save PDF/.test(text(document.querySelector('.inv-actions'))) && !/Unlock/.test(text(document.querySelector('.inv-actions'))));
     $('crAmount').value = '9'; $('crReason').value = 'too much';
     await addCredit(k7);
-    ok('credit more than the invoice is refused', /can't be more than \$5\.00/.test(toast()) && M.db.invoice_credits.length === 0, toast());
+    ok('credit more than the invoice is refused', /can't be more than this invoice \(\$5\.00\)/.test(toast()) && M.db.invoice_credits.length === 0, toast());
     $('crAmount').value = '2'; $('crReason').value = 'returned';
     await addCredit(k7);
-    ok('credit saved and shown: balance $5 - $2 = $3', M.db.invoice_credits.length === 1 && M.db.invoice_credits[0].amount === 2
-      && invRow(k7).net === 3 && /Credit: returned/.test(text(document.querySelector('.inv-detail'))), invRow(k7));
+    ok('credit waits for the store\'s next unsaved invoice, here this one: balance $5 - $2 = $3', M.db.invoice_credits.length === 1
+      && M.db.invoice_credits[0].amount === 2 && M.db.invoice_credits[0].delivery_date === null && M.db.invoice_credits[0].for_number === `${yymmdd}-007`
+      && invRow(k7).net === 3 && /Credit: returned \(inv \d{6}-007\) · comes off when this is saved/.test(text(document.querySelector('.inv-detail'))), invRow(k7));
+    ok('the waiting credit shows on the not-yet-saved invoice PDF', (await invData(7)).sums.some(([l, a]) => l === `Credit: returned (inv ${yymmdd}-007)` && a === -2));
 
     showPage('route');
     lastPdf = null;
     await printInvoices();
     ok('printing from Route issues the day\'s invoices', M.db.invoices.length === 4 && M.db.invoice_lines.length === 4, M.db.invoices.length);
-    ok('credit printed on the invoice', pdfHas('Credit: returned') && pdfHas('-$2.00') && pdfHas('Balance due: $3.00'));
+    ok('credit comes off when saved and is printed on the invoice', M.db.invoice_credits[0].delivery_date === D
+      && pdfHas(`Credit: returned (inv ${yymmdd}-007)`) && pdfHas('-$2.00') && pdfHas('Balance due: $3.00'));
     await openInv();
     ok('Invoices: now issued', INV.rows.every(x => x.status === 'issued') && invRow(k7).inv.total === 5);
+    // a credit on an invoice already printed waits for the next one
+    INV.open = null; toggleInvoice(k3);
+    $('crAmount').value = '1.5'; $('crReason').value = 'stale';
+    await addCredit(k3);
+    const w = M.db.invoice_credits.find(c => c.reason === 'stale');
+    ok('credit on a printed invoice waits: not taken off it, shown as waiting', w && w.delivery_date === null && invRow(k3).net === 30
+      && /Credit waiting for this store's next invoice: \$1\.50 stale/.test(text(document.querySelector('.inv-detail'))), text(document.querySelector('.inv-detail')));
+    await deleteCredit(w.id);
 
     // the order changes after issuing: the invoice keeps its amounts
     showPage('orders');
