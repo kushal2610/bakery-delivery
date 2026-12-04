@@ -1951,11 +1951,17 @@ function savePDF() {
   const totalsByPid = Object.fromEntries(PRODUCTS.map(p => [p.id, 0]));
   let grandTotal = 0;
   let rowParity = 0;
+  // Cash stores are highlighted with what to collect (roles that see amounts)
+  const showCash = can.seeAmounts();
+  const cash = { stores: 0, amount: 0 };
   stops.forEach((s) => {
     const o = getOrder(s.id);
     const rowTotal = orderTotal(o);
     PRODUCTS.forEach(p => totalsByPid[p.id] += sanitizeQty(o[p.id]));
     grandTotal += rowTotal;
+    const isCash = showCash && s.payment_mode !== 'online';
+    const due = isCash ? storeAmount(s.id) : 0;
+    if (isCash) { cash.stores++; cash.amount += due; }
 
     // Page break: need room for this data row + the total row
     if (y + rowH + headH > pageH - margin) {
@@ -1969,8 +1975,13 @@ function savePDF() {
 
     // Row bg
     const shade = rowParity % 2 === 0 ? 255 : 248;
-    doc.setFillColor(shade, shade, shade);
+    if (isCash) doc.setFillColor(255, 236, 179);
+    else doc.setFillColor(shade, shade, shade);
     doc.rect(margin, y, usableW, rowH, 'F');
+    if (isCash) {
+      doc.setFillColor(230, 145, 0);
+      doc.rect(margin, y, 1.6, rowH, 'F');
+    }
 
     // Row border
     doc.setDrawColor(220, 220, 220);
@@ -1981,7 +1992,20 @@ function savePDF() {
     doc.setTextColor(17, 17, 17);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9.5);
-    const name = doc.splitTextToSize(String(s.name || ''), storeColW - 4)[0];
+    let nameW = storeColW - 4;
+    if (isCash) {
+      // "CASH $12.50" at the right of the store cell
+      const tag = `CASH ${money(due)}`;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(150, 80, 0);
+      doc.text(tag, xPos[0] + storeColW - 2, y + 6.2, { align: 'right' });
+      nameW -= doc.getTextWidth(tag) + 3;
+      doc.setTextColor(17, 17, 17);
+      doc.setFontSize(9.5);
+      doc.setFont('helvetica', 'normal');
+    }
+    const name = doc.splitTextToSize(String(s.name || ''), nameW)[0];
     doc.text(name, xPos[0] + 3, y + 6.2);
 
     PRODUCTS.forEach((p, pi) => {
@@ -2012,11 +2036,33 @@ function savePDF() {
   // Finalize last page (border + vertical dividers)
   finalizePage(pageStartY, y);
 
+  // Cash summary in the bottom-right corner of the last page
+  if (showCash) {
+    const boxW = 72, boxH = 20;
+    if (y + 6 + boxH > pageH - margin) doc.addPage();
+    const bx = margin + usableW - boxW, by = pageH - margin - boxH;
+    doc.setFillColor(255, 236, 179);
+    doc.setDrawColor(230, 145, 0);
+    doc.setLineWidth(0.6);
+    doc.rect(bx, by, boxW, boxH, 'FD');
+    doc.setTextColor(150, 80, 0);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.text('CASH TO COLLECT', bx + 4, by + 6.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.text(`${cash.stores} store${cash.stores === 1 ? '' : 's'}`, bx + 4, by + 14.5);
+    doc.setTextColor(17, 17, 17);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(15);
+    doc.text(money(cash.amount), bx + boxW - 4, by + 15, { align: 'right' });
+  }
+
   // Save
   const ymd = [tomorrow.getFullYear(), tomorrow.getMonth() + 1, tomorrow.getDate()]
     .map(n => String(n).padStart(2, '0')).join('-');
   const filename = `GJ06-delivery-${ymd}.pdf`;
-  doc.save(filename);
+  savePdfFile(doc, filename);
   showToast('PDF saved! Check your Downloads ✓');
 }
 

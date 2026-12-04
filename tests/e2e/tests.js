@@ -124,6 +124,21 @@ window.runTests = async function () {
     showPage('route');
     ok('Maps and Copy Table code removed', typeof openMaps === 'undefined' && typeof copyCleanTable === 'undefined');
 
+    // ── Route Save PDF: cash stores highlighted, cash total in the corner
+    {
+      const realSave = window.savePdfFile;
+      let routeName = null;
+      window.savePdfFile = (doc, name) => { routeName = name; lastPdf = doc.output(); window.routePdfB64 = btoa(lastPdf); };
+      savePDF();
+      window.savePdfFile = realSave;
+      const tags = [...lastPdf.matchAll(/\(CASH (\$[\d.,]+)\) Tj/g)].map(m => m[1]);
+      ok('route PDF: each cash store tagged with what to collect (online store not)', routeName === `GJ06-delivery-${D}.pdf`
+        && tags.length === 3 && tags.reduce((s, t) => s + Number(t.slice(1)), 0) === 62.5, [routeName, tags]);
+      ok('route PDF: cash summary box with stores and total', pdfHas('CASH TO COLLECT') && pdfHas('3 stores') && pdfHas('$62.50')
+        && pdfPages() === 1, pdfPages());
+      lastPdf = null;
+    }
+
     // ── printing invoices (a PDF, printed from a hidden frame on a computer)
     confirmAnswer = false;
     await printInvoices();
@@ -414,6 +429,13 @@ window.runTests = async function () {
     ok('baker: no price list loaded', !Object.keys(PRICES.normal).length);
     showPage('route');
     ok('baker: Print invoices button', visible($('printInvoicesBtn')));
+    {
+      const realSave = window.savePdfFile;
+      window.savePdfFile = doc => { lastPdf = doc.output(); };
+      savePDF();
+      window.savePdfFile = realSave;
+      ok('baker: route PDF without cash amounts', pdfHas('TOTAL') && !/CASH/.test(lastPdf));
+    }
     lastPdf = null;
     await printInvoices();
     const b3 = await invData(3);
@@ -444,6 +466,15 @@ window.runTests = async function () {
     ok('driver: amount to collect includes freight + fuel levy', storeAmount(7) === 12
       && [...document.querySelectorAll('#page-route .stop-amount')].map(text).includes('$12.00'),
       [...document.querySelectorAll('#page-route .stop-amount')].map(text));
+    {
+      const realSave = window.savePdfFile;
+      window.savePdfFile = doc => { lastPdf = doc.output(); };
+      savePDF();
+      window.savePdfFile = realSave;
+      const cashDue = orderedStores().filter(s => s.payment_mode !== 'online').reduce((n, s) => n + storeAmount(s.id), 0);
+      ok('driver: route PDF cash total includes the charges', pdfHas('CASH TO COLLECT') && pdfHas(money(cashDue))
+        && !pdfHas(`CASH ${money(storeAmount(7))}`), money(cashDue));
+    }
     Object.assign(M.db.business_settings[0], { fuel_levy: 0, freight_fee: 0, freight_under: 0 });
     await refreshCatalog();
     ok('driver: still no price list', !Object.keys(PRICES.normal).length);

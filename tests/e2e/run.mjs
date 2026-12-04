@@ -198,6 +198,10 @@ const stB64 = await evaluate(`(async () => {
 writeFileSync(join(out, 'statement.pdf'), Buffer.from(stB64 || '', 'base64'));
 await renderPage1(stB64, 'statement-page1.png');
 
+// The Route tab's Save PDF (admin: cash stores highlighted, cash total in the corner)
+const routeB64 = await evaluate('window.routePdfB64 || ""');
+if (routeB64) await renderPage1(routeB64, 'route-page1.png');
+
 
 
 console.log(`\nconsole errors: ${errors.length ? '\n  ' + errors.join('\n  ') : 'none'}`);
