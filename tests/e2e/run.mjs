@@ -141,6 +141,19 @@ await evaluate(`(async () => {
 })()`);
 await shot('preview.png');
 await evaluate(`closePreview()`);
+await evaluate(`(async () => {
+  await sendInvoice('7|' + currentDate, 'whatsapp');
+  document.getElementById('toast').classList.remove('show');
+  await new Promise(r => setTimeout(r, 300));
+})()`);
+await shot('send-whatsapp.png');
+await evaluate(`(async () => {
+  closeSendSheet(); await sendInvoice('7|' + currentDate, 'email');
+  document.getElementById('toast').classList.remove('show');
+  await new Promise(r => setTimeout(r, 300));
+})()`);
+await shot('send-email.png');
+await evaluate(`closeSendSheet()`);
 // The invoices PDF exactly as the app makes it
 const pdfB64 = await evaluate(`(async () => {
   closeStoreModal(); window.confirm = () => true;

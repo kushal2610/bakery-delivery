@@ -694,8 +694,25 @@
   .pdf-pages { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
   .pdf-pages .inv-empty { color: #ddd; }
   .pdf-page { background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,0.35); max-width: 100%; height: auto; }
-  .pdf-actions { display: flex; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: var(--warm-white); }
+  .pdf-actions .route-btn { min-width: 28%; }
+  .pdf-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: var(--warm-white); }
   .inv-empty { padding: 30px 0; text-align: center; color: var(--muted); font-size: 14px; }
+  /* Send to the store (WhatsApp / email) and the admin's message templates */
+  .send-input { width: 100%; padding: 10px 12px; border: 1.5px solid var(--border); border-radius: 10px; resize: vertical;
+    font-family: 'DM Sans', sans-serif; font-size: 15px; line-height: 1.4; color: var(--brown); background: #fff; }
+  .send-input[hidden] { display: none; }
+  .send-to { font-size: 14px; color: var(--muted); word-break: break-all; }
+  .send-to b { color: var(--brown); }
+  .send-go { display: block; text-align: center; text-decoration: none; }
+  .send-go.wa { background: #1f8f4e; border-color: #1f8f4e; }
+  .inv-send { display: flex; gap: 6px; flex-wrap: wrap; }
+  .inv-btn.off { opacity: 0.5; }
+  .inv-tpl { margin: 8px 16px 0; padding: 10px 12px; border: 1.5px solid var(--border); border-radius: 12px; background: #fff; }
+  .inv-tpl[hidden] { display: none; }
+  .inv-tpl summary { cursor: pointer; font-size: 14px; font-weight: 700; color: var(--brown); }
+  .inv-tpl[open] summary { margin-bottom: 6px; }
+  .inv-tpl .modal-label { margin: 8px 0 4px; }
+  .inv-tpl .route-actions { padding: 8px 0 0; }
 
   @keyframes pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.08); } }
 </style>
@@ -813,6 +830,19 @@
   </div>
 </div>
 
+<!-- SEND TO THE STORE: WhatsApp / email with the message template filled in -->
+<div class="share-sheet" id="sendSheet" hidden onclick="if (event.target === this) closeSendSheet()">
+  <div class="share-box">
+    <div class="share-title" id="sendTitle"></div>
+    <div class="send-to" id="sendTo"></div>
+    <input type="text" id="sendSubject" class="send-input" maxlength="200" aria-label="Subject" hidden oninput="updateSendLink()">
+    <textarea id="sendText" class="send-input" rows="9" aria-label="Message" oninput="updateSendLink()"></textarea>
+    <div class="inv-hint" id="sendHint"></div>
+    <a class="route-btn btn-dark send-go" id="sendGo" rel="noopener" onclick="sendOpened()"></a>
+    <button class="route-btn" onclick="closeSendSheet()">Cancel</button>
+  </div>
+</div>
+
 <!-- PDF PREVIEW (invoices, statements) -->
 <div class="pdf-viewer" id="pdfViewer" hidden>
   <div class="pdf-bar"><span id="pdfTitle"></span>
@@ -916,6 +946,21 @@
     </div>
   </div>
   <div id="invStart" class="inv-start"></div>
+  <details class="inv-tpl" id="invTemplates" data-roles="admin" ontoggle="if (this.open) loadTemplates()">
+    <summary>✉️ Message templates (WhatsApp &amp; email)</summary>
+    <div class="inv-hint">Filled in when you send an invoice: {contact} {store} {number} {date} {amount} {payment} {business} {link}.
+      {link} opens the invoice PDF (works for 60 days); it's added at the end if the message doesn't have it.</div>
+    <label class="modal-label" for="tplWhatsapp">WhatsApp message</label>
+    <textarea id="tplWhatsapp" class="send-input" rows="8" maxlength="2000"></textarea>
+    <label class="modal-label" for="tplEmailSubject">Email subject</label>
+    <input id="tplEmailSubject" class="send-input" maxlength="200">
+    <label class="modal-label" for="tplEmail">Email message</label>
+    <textarea id="tplEmail" class="send-input" rows="10" maxlength="4000"></textarea>
+    <div class="route-actions">
+      <button class="route-btn" onclick="resetTemplates()">Use default</button>
+      <button class="route-btn btn-dark" onclick="saveTemplates()">Save templates</button>
+    </div>
+  </details>
   <div id="invView">
     <div class="route-actions">
       <button class="route-btn" onclick="invoicesBulk('preview')">👁 Preview</button>
@@ -1202,8 +1247,16 @@
         ">
       </div>
       <div>
-        <label style="font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;display:block;margin-bottom:5px">Phone</label>
+        <label style="font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;display:block;margin-bottom:5px">Phone (WhatsApp for invoices)</label>
         <input id="fPhone" type="tel" placeholder="e.g. 0412 345 678" style="
+          width:100%;padding:12px 14px;border:1.5px solid var(--border);
+          border-radius:12px;font-size:16px;font-family:'DM Sans',sans-serif;
+          color:var(--brown);background:#fff;outline:none;
+        ">
+      </div>
+      <div>
+        <label style="font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;display:block;margin-bottom:5px">Email (for invoices)</label>
+        <input id="fEmail" type="email" inputmode="email" autocomplete="off" placeholder="e.g. accounts@store.com.au" style="
           width:100%;padding:12px 14px;border:1.5px solid var(--border);
           border-radius:12px;font-size:16px;font-family:'DM Sans',sans-serif;
           color:var(--brown);background:#fff;outline:none;
@@ -1328,6 +1381,7 @@ function normalizeStore(s) {
     address: String(s?.address ?? ''),
     contact_name: String(s?.contact_name ?? ''),
     phone: String(s?.phone ?? ''),
+    email: String(s?.email ?? ''),
     abn: String(s?.abn ?? ''),
     seq: parseInt(s?.seq, 10) || id,
     route: Number(s?.route) === 2 ? 2 : 1,
@@ -2649,7 +2703,7 @@ function openAddStore() {
   document.getElementById('fName').value = '';
   document.getElementById('fArea').value = '';
   document.getElementById('fAddress').value = '';
-  ['fContact', 'fPhone', 'fAbn'].forEach(f => document.getElementById(f).value = '');
+  ['fContact', 'fPhone', 'fEmail', 'fAbn'].forEach(f => document.getElementById(f).value = '');
   setFormPayment('cash');
   setFormRoute(currentRoute);
   document.getElementById('fSeq').value = routeIds(currentRoute).length + 1;
@@ -2670,6 +2724,7 @@ function openEditStore(id) {
   document.getElementById('fAddress').value = store.address || '';
   document.getElementById('fContact').value = store.contact_name || '';
   document.getElementById('fPhone').value = store.phone || '';
+  document.getElementById('fEmail').value = store.email || '';
   document.getElementById('fAbn').value = store.abn || '';
   setFormPayment(store.payment_mode);
   setFormRoute(routeOf(store));
@@ -2732,6 +2787,9 @@ async function saveStore() {
   const phone   = document.getElementById('fPhone').value.trim();
   const abn     = document.getElementById('fAbn').value.trim().replace(/\s+/g, ' ');
   if (abn && !/^\d{11}$/.test(abn.replace(/\s/g, ''))) { showToast('ABN must be 11 digits'); return; }
+  const email   = document.getElementById('fEmail').value.trim();
+  if (email && !validEmail(email)) { showToast('Enter a valid email, e.g. accounts@store.com.au'); return; }
+  if (phone && !waNumber(phone)) { showToast('Enter a valid phone number, e.g. 0412 345 678'); return; }
   const seqIn   = parseInt(document.getElementById('fSeq').value, 10);
   const editId  = parseInt(document.getElementById('editStoreId').value, 10);
   if (_busy) return;
@@ -2740,7 +2798,7 @@ async function saveStore() {
   try {
     const route = Number(document.getElementById('fRoute').value) === 2 ? 2 : 1;
     const payment_mode = document.getElementById('fPayment').value === 'online' ? 'online' : 'cash';
-    const fields = { name, area, address, contact_name, phone, abn, route, payment_mode };
+    const fields = { name, area, address, contact_name, phone, email, abn, route, payment_mode };
     const current = sortedStores().map(s => s.id);
     let id = editId;
     if (id) {

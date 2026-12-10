@@ -194,6 +194,26 @@ date and page numbers.
   is saved for you to attach), **📄 Save** or **🖨 Print**. Sending saves the
   invoice and marks it **Sent**. The file sent is exactly the one previewed;
   if the order changed in the meantime, the app warns you to send it again.
+- **💬 WhatsApp / ✉️ Email** on an invoice sends it straight to that store:
+  WhatsApp to the store's **Phone**, email to the store's **Email** (both set in
+  Stores → edit store; Australian mobiles like 0412 345 678 work as they are).
+  The app saves the invoice, puts its PDF in private Supabase storage and shows
+  the message from your template, which you can change. **Open WhatsApp** /
+  **Open email** opens that store's chat or a new email with everything filled
+  in; you press Send. The invoice is then marked **Sent**.
+  - A web app can't attach a file in WhatsApp or email, so the message carries
+    a private link to the invoice PDF that works for **60 days** (anyone with
+    the link can open that one invoice; nothing else).
+  - The buttons are faded for a store with no phone / email (tapping says so).
+    The preview offers them too.
+  - **✉️ Message templates** (Invoices tab, admin): the WhatsApp message and the
+    email subject and message. These are filled in: `{contact}` (contact name,
+    or the store name), `{store}`, `{number}`, `{date}`, `{amount}` (balance
+    due), `{payment}` (Cash / Online), `{business}`, `{link}`. If a template
+    has no `{link}`, the link is added at the end. **Use default** puts the
+    standard text back.
+  - The admin and the baker can send; only the admin edits templates and store
+    contacts.
 - **👁 Preview** above the list shows all the invoices in the list on screen
   without saving them, with Print / Save from there.
 - **Statements** (Customers): a statement lists a store's **unpaid invoices

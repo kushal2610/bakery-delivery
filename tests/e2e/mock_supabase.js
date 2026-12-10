@@ -16,7 +16,7 @@
   const db = {
     stores: STORES.map((s, i) => {
       const [name, area] = s.split('|');
-      return { id: i + 1, name, area, address: `${i + 1} Test St, ${area} NSW 2000`, contact_name: '', phone: '', abn: '', payment_mode: 'cash', seq: i + 1, route: 1, archived: false };
+      return { id: i + 1, name, area, address: `${i + 1} Test St, ${area} NSW 2000`, contact_name: '', phone: '', email: '', abn: '', payment_mode: 'cash', seq: i + 1, route: 1, archived: false };
     }),
     products: [
       { id: 1, name: '6 Pack', icon: '🍞', sort: 1, archived: false },
@@ -29,6 +29,8 @@
       id: 1, business_name: 'Test Bakery (Example)', address: '1 Example St, Testville NSW 2000', phone: '0400 000 000',
       abn: '11 111 111 111', bank_name: 'Example Bank', account_name: 'Test Bakery', bsb: '000-000', account_no: '12345678',
       fuel_levy: 0, freight_fee: 0, freight_under: 0, accounts_start: null,
+      whatsapp_template: 'Hi {contact}, invoice {number} ({date}): {amount}, {payment}.\n{link}',
+      email_subject: 'Invoice {number} from {business}', email_template: 'Hi {contact},\nInvoice {number}: {amount}\n{link}\n{business}',
     }],
     profiles: [
       { id: 'u-admin', full_name: 'Owner', role: 'admin' },
@@ -103,7 +105,7 @@
   function writeRow(t, v, op) {
     const existing = op !== 'insert' && db[t].find(r => samePk(t, r, v));
     if (existing) { Object.assign(existing, v); emit(t, existing); if (t === 'prices') afterPriceChange(existing.product_id); return existing; }
-    const defaults = t === 'stores' ? { archived: false, route: 1, contact_name: '', phone: '', abn: '' } : t === 'products' ? { archived: false }
+    const defaults = t === 'stores' ? { archived: false, route: 1, contact_name: '', phone: '', email: '', abn: '' } : t === 'products' ? { archived: false }
       : t === 'invoice_credits' ? { reason: '', for_number: '', delivery_date: null, given_on: today(), created_at: new Date().toISOString(), updated_by: session?.user.id }
       : t === 'customer_payments' ? { method: 'cash', reference: '', updated_by: session?.user.id } : {};
     const row = { ...defaults, ...v };
@@ -117,6 +119,7 @@
   const badValue = (v, t) => ('qty' in v && v.qty < 0) || ('qty_baked' in v && v.qty_baked < 0)
     || ('route' in v && ![1, 2].includes(v.route))
     || ('abn' in v && v.abn !== '' && !/^\d{11}$/.test(String(v.abn).replace(/\s/g, '')))
+    || ('email' in v && v.email !== '' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.email))
     || ('payment_mode' in v && v.payment_mode != null && !['cash', 'online', 'unpaid'].includes(v.payment_mode))
     || ('amount' in v && !(t === 'opening_balances' ? Number(v.amount) >= 0 : Number(v.amount) > 0))
     || ('method' in v && !['cash', 'online'].includes(v.method));
@@ -207,7 +210,29 @@
     });
   }
 
+  // Storage: private bucket invoice-pdfs; admins and bakers add files and sign links
+  const files = {};  // 'bucket/path' -> { type, size, by }
+  const storage = {
+    from: bucket => ({
+      async upload(path, blob, opts = {}) {
+        await new Promise(r => setTimeout(r, LATENCY));
+        if (missingRpcs.has('storage')) return { data: null, error: { message: 'Bucket not found' } };
+        if (bucket !== 'invoice-pdfs' || !['admin', 'baker'].includes(role())) return { data: null, error: rlsError() };
+        if (opts.contentType !== 'application/pdf') return { data: null, error: { message: 'mime type not supported' } };
+        if (files[`${bucket}/${path}`] && !opts.upsert) return { data: null, error: { message: 'The resource already exists' } };
+        files[`${bucket}/${path}`] = { type: opts.contentType, size: blob.size, by: session.user.id };
+        return { data: { path }, error: null };
+      },
+      async createSignedUrl(path, expiresIn) {
+        await new Promise(r => setTimeout(r, LATENCY));
+        if (!['admin', 'baker'].includes(role()) || !files[`${bucket}/${path}`]) return { data: null, error: { message: 'Object not found' } };
+        return { data: { signedUrl: `https://mock.supabase.co/storage/v1/object/sign/${bucket}/${path}?token=t${expiresIn}` }, error: null };
+      },
+    }),
+  };
+
   const client = {
+    storage,
     from: t => new Query(t),
     rpc(name, args) {
       return new Promise(r => setTimeout(r, LATENCY)).then(() => {
@@ -332,7 +357,7 @@
 
   window.supabase = { createClient: () => client };
   window.__mock = {
-    db, log, channels,
+    db, log, channels, files,
     failNextWrites(n) { failWrites = n; },
     setMissingRpc(name, missing) { if (missing) missingRpcs.add(name); else missingRpcs.delete(name); },
     remoteWrite(table, row) { return writeRow(table, row, 'upsert'); },

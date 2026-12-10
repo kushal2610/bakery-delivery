@@ -23,7 +23,7 @@ let ACCOUNTS_START = null;  // first tracked date ('YYYY-MM-DD'), null = not set
 const isTracked = iso => !!ACCOUNTS_START && iso >= ACCOUNTS_START;
 
 const storeById = id => STORES.find(s => s.id === Number(id))
-  || { id: Number(id), name: `Store #${id}`, area: '', address: '', contact_name: '', phone: '', abn: '', payment_mode: 'cash' };
+  || { id: Number(id), name: `Store #${id}`, area: '', address: '', contact_name: '', phone: '', email: '', abn: '', payment_mode: 'cash' };
 const productOrder = id => { const i = PRODUCTS.findIndex(p => Number(p.id) === Number(id)); return i < 0 ? 1e9 + Number(id) : i; };
 const productName = id => PRODUCTS.find(p => Number(p.id) === Number(id))?.name || `Product #${id}`;
 const creditsTotal = rec => rec.credits.reduce((sum, c) => sum + c.amount, 0);
@@ -519,6 +519,8 @@ async function previewInvoice(key) {
         closePreview();
         await saveSentInvoice(rec);
       } },
+      ...Object.entries(CHANNELS).filter(([ch]) => sendAddress(rec.store, ch)).map(([ch, c]) =>
+        ({ label: `${c.icon} ${c.name}`, run: async () => { closePreview(); await sendInvoice(key, ch); } })),
       { label: '📄 Save', run: async () => { closePreview(); await invoicePdf(key); } },
       { label: '🖨 Print', run: async () => { closePreview(); await printInvoiceRows([x]); } },
       { label: 'Close', run: closePreview },
@@ -541,6 +543,172 @@ async function saveSentInvoice(rec) {
     showToast('⚠️ Sent, but not saved: ' + friendlyError(error));
   }
   await loadInvoicesPage();
+}
+
+// ── SEND TO THE STORE: WhatsApp / email ──────────────────────────────────────
+// Opens the store's WhatsApp chat (its phone) or a new email (its email) with
+// the admin's template filled in. A web page can't attach a file there, so
+// the message has a private link to the invoice PDF (works for 60 days).
+// Sending saves the invoice first, so the PDF behind the link can't change.
+const PDF_BUCKET = 'invoice-pdfs';
+const LINK_DAYS = 60;
+const DEFAULT_TEMPLATES = {
+  whatsapp_template: 'Hi {contact},\n\nYour invoice {number} for {date} from {business} is ready.\nBalance due: {amount} ({payment})\n\nView or download it here:\n{link}\n\nThank you!',
+  email_subject: 'Invoice {number} from {business}',
+  email_template: 'Hi {contact},\n\nPlease find your invoice {number} for the delivery on {date}.\n\nBalance due: {amount}\nPayment: {payment}\n\nView or download the invoice (PDF):\n{link}\n\nThank you for your business,\n{business}',
+};
+const CHANNELS = {
+  whatsapp: { icon: '💬', name: 'WhatsApp', field: 'phone', go: 'Open WhatsApp' },
+  email:    { icon: '✉️', name: 'Email',    field: 'email', go: 'Open email' },
+};
+const SEND = { ch: null, rec: null, to: '', done: false };
+
+function validEmail(e) { return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(e || '').trim()) && String(e).trim().length <= 254; }
+
+// WhatsApp number in international form, digits only ('' if not a number):
+// 0412 345 678 -> 61412345678 (Australia); +44 7700 900123 -> 447700900123
+function waNumber(phone) {
+  const raw = String(phone || '').trim();
+  let d = raw.replace(/\D/g, '');
+  if (raw.startsWith('+')) { /* already international */ }
+  else if (d.startsWith('00')) d = d.slice(2);
+  else if (d.startsWith('0')) d = '61' + d.slice(1);
+  else if (d.length === 9 && d.startsWith('4')) d = '61' + d;  // 412 345 678
+  return /^[1-9]\d{7,14}$/.test(d) ? d : '';
+}
+
+// Where this channel sends to for a store ('' = not set up)
+const sendAddress = (store, ch) => ch === 'whatsapp' ? waNumber(store.phone) : validEmail(store.email) ? store.email.trim() : '';
+
+function fillTemplate(tpl, vals) {
+  let text = String(tpl || '').replace(/\{(\w+)\}/g, (m, k) => (Object.hasOwn(vals, k) ? vals[k] : m));
+  if (vals.link && !String(tpl || '').includes('{link}')) text = `${text.trimEnd()}\n\n${vals.link}`;
+  return text;
+}
+
+function messageValues(rec, biz, link) {
+  const d = invoiceData(rec, biz);
+  return { contact: rec.store.contact_name || rec.store.name, store: rec.store.name, number: rec.no, date: auDate(rec.date),
+    amount: money(d.due), payment: d.paymentMode, business: biz.business_name, link };
+}
+
+// The saved template, or the default before one is saved (or schema.sql re-run)
+const template = (biz, k) => String(biz[k] ?? '').trim() ? String(biz[k]) : DEFAULT_TEMPLATES[k];
+
+// The PDF in private storage, and a link to it that works for LINK_DAYS
+async function invoicePdfLink(doc, rec) {
+  const path = `${rec.date.slice(0, 7)}/${rec.no}-${Date.now().toString(36)}.pdf`;
+  const bucket = sb.storage.from(PDF_BUCKET);
+  const up = await bucket.upload(path, doc.output('blob'), { contentType: 'application/pdf', upsert: false });
+  if (up.error) throw new Error(`Could not upload the PDF (${up.error.message}). Re-run supabase/schema.sql.`);
+  const { data, error } = await bucket.createSignedUrl(path, LINK_DAYS * 86400);
+  if (error || !data?.signedUrl) throw new Error(`Could not make the PDF link (${error?.message || 'no link'})`);
+  return data.signedUrl;
+}
+
+// Invoices tab: 💬 WhatsApp / ✉️ Email on one invoice
+async function sendInvoice(key, ch) {
+  const x = invRow(key);
+  const c = CHANNELS[ch];
+  if (!x || !c || INV.busy) return;
+  if (!sendAddress(x.store, ch)) {
+    showToast(`${x.store.name} has no ${ch === 'whatsapp' ? 'phone number' : 'email'}: `
+      + (isAdmin() ? 'add it in Stores first' : 'ask an admin to add it in Stores'));
+    return;
+  }
+  if (typeof window.jspdf === 'undefined') { showToast('PDF library loading, try again in a moment...'); return; }
+  if (!x.inv && !unpricedConfirm(x.unpriced)) return;
+  INV.busy = true;
+  showToast(`Preparing the ${c.name} message…`);
+  try {
+    const biz = await loadBusiness();
+    if (!biz) return;
+    const [rec] = await invoiceRecs([{ storeId: x.storeId, date: x.date }], true);  // saved first
+    if (!rec) { showToast('No order on this day'); return; }
+    const doc = await invoicesPdf([rec], biz, `Invoice ${rec.no}`);
+    const link = await invoicePdfLink(doc, rec);
+    openSendSheet(ch, rec, biz, link);
+  } catch (error) {
+    showToast('⚠️ ' + friendlyError(error));
+  } finally {
+    INV.busy = false;
+    await loadInvoicesPage();  // it's saved now
+  }
+}
+
+function openSendSheet(ch, rec, biz, link) {
+  const c = CHANNELS[ch];
+  Object.assign(SEND, { ch, rec, to: sendAddress(rec.store, ch), done: false });
+  const vals = messageValues(rec, biz, link);
+  document.getElementById('sendTitle').textContent = `${c.icon} Send invoice ${rec.no} by ${c.name}`;
+  document.getElementById('sendTo').innerHTML = `To <b>${safeText(rec.store.name)}</b> · ${safeText(ch === 'whatsapp' ? '+' + SEND.to : SEND.to)}`;
+  const subject = document.getElementById('sendSubject');
+  subject.hidden = ch !== 'email';
+  subject.value = ch === 'email' ? fillTemplate(template(biz, 'email_subject'), { ...vals, link: '' }) : '';
+  document.getElementById('sendText').value = fillTemplate(template(biz, ch === 'email' ? 'email_template' : 'whatsapp_template'), vals);
+  document.getElementById('sendHint').textContent = `You can change the message here. The link opens the invoice PDF for ${LINK_DAYS} days.`;
+  const go = document.getElementById('sendGo');
+  go.textContent = `${c.icon} ${c.go}`;
+  go.classList.toggle('wa', ch === 'whatsapp');
+  if (ch === 'whatsapp') go.target = '_blank'; else go.removeAttribute('target');
+  updateSendLink();
+  document.getElementById('sendSheet').hidden = false;
+}
+
+function updateSendLink() {
+  const text = document.getElementById('sendText').value;
+  document.getElementById('sendGo').href = SEND.ch === 'whatsapp'
+    ? `https://wa.me/${SEND.to}?text=${encodeURIComponent(text)}`
+    : `mailto:${encodeURIComponent(SEND.to).replace(/%40/g, '@')}?subject=${encodeURIComponent(document.getElementById('sendSubject').value)}`
+      + `&body=${encodeURIComponent(text.replace(/\r?\n/g, '\r\n'))}`;
+}
+
+// The WhatsApp / email link was tapped: note the invoice as sent
+async function sendOpened() {
+  const rec = SEND.rec;
+  if (!rec || SEND.done) return;
+  SEND.done = true;
+  setTimeout(closeSendSheet, 300);  // after the link has opened
+  if (rec.invoiceId) {
+    const { error } = await sb.rpc('mark_invoices_sent', { p_ids: [rec.invoiceId] });
+    if (error) console.warn('mark sent:', error.message);
+  }
+  showToast(`Invoice ${rec.no} sent to ${rec.store.name} ✓`);
+  await loadInvoicesPage();
+}
+
+function closeSendSheet() {
+  document.getElementById('sendSheet').hidden = true;
+  SEND.rec = null;
+}
+
+// Admin: the message templates (business_settings)
+async function loadTemplates() {
+  const { data, error } = await sb.from('business_settings').select('whatsapp_template, email_subject, email_template').eq('id', 1).maybeSingle();
+  if (error) { showToast('⚠️ Templates need the latest database update: re-run supabase/schema.sql.'); return; }
+  setTemplateFields(Object.fromEntries(Object.keys(DEFAULT_TEMPLATES).map(k => [k, template(data || {}, k)])));
+}
+
+function setTemplateFields(t) {
+  document.getElementById('tplWhatsapp').value = t.whatsapp_template;
+  document.getElementById('tplEmailSubject').value = t.email_subject;
+  document.getElementById('tplEmail').value = t.email_template;
+}
+
+function resetTemplates() {
+  setTemplateFields(DEFAULT_TEMPLATES);
+  showToast('Default templates filled in: Save to keep them');
+}
+
+async function saveTemplates() {
+  const fields = {
+    whatsapp_template: document.getElementById('tplWhatsapp').value.trim(),
+    email_subject: document.getElementById('tplEmailSubject').value.trim(),
+    email_template: document.getElementById('tplEmail').value.trim(),
+  };
+  if (Object.values(fields).some(v => !v)) { showToast('Fill in all three, or press Use default'); return; }
+  const res = await dbCall(sb.from('business_settings').update(fields).eq('id', 1).select('id'), true);
+  if (res.ok) showToast('Message templates saved ✓');
 }
 
 async function printInvoiceRows(rows) {
@@ -951,12 +1119,19 @@ function invoiceDetail(x) {
       <button class="inv-btn" onclick="addCredit('${x.key}')">Give credit</button>
     </div>` : ''}
     <div class="inv-actions">
-      ${x.live != null || x.inv ? `<button class="inv-btn" onclick="previewInvoice('${x.key}')">👁 Preview &amp; send</button>
+      ${x.live != null || x.inv ? `${sendButtons(x)}<button class="inv-btn" onclick="previewInvoice('${x.key}')">👁 Preview &amp; send</button>
         <button class="inv-btn" onclick="invoicePdf('${x.key}')">📄 Save PDF</button>` : ''}
       ${isAdmin() && x.inv ? `<button class="inv-btn" onclick="unlockInvoice('${x.key}')">🔓 Unlock</button>` : ''}
     </div>
   </div>`;
 }
+
+// 💬 WhatsApp / ✉️ Email buttons (faded when the store has no number / email)
+const sendButtons = x => Object.entries(CHANNELS).map(([ch, c]) => {
+  const to = sendAddress(x.store, ch);
+  return `<button class="inv-btn${to ? '' : ' off'}" onclick="sendInvoice('${x.key}', '${ch}')"
+    title="${to ? safeText(ch === 'whatsapp' ? '+' + to : to) : `No ${ch === 'whatsapp' ? 'phone number' : 'email'} for this store`}">${c.icon} ${c.name}</button>`;
+}).join('');
 
 function toggleInvoice(key) {
   INV.open = INV.open === key ? null : key;

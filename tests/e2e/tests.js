@@ -415,6 +415,77 @@ window.runTests = async function () {
       }
     }
 
+    // ── Send to the store by WhatsApp / email (template + link to the PDF)
+    {
+      ok('WhatsApp numbers: Australian mobiles and international', waNumber('0412 345 678') === '61412345678'
+        && waNumber('+44 7700 900123') === '447700900123' && waNumber('412345678') === '61412345678' && waNumber('12') === '' && waNumber('') === '');
+      ok('templates: placeholders filled, unknown ones kept, link added if missing',
+        fillTemplate('Hi {contact} {foo}', { contact: 'Sam', link: 'L' }) === 'Hi Sam {foo}\n\nL'
+        && fillTemplate('{link}!', { link: 'L' }) === 'L!');
+      showPage('stores');
+      openEditStore(7);
+      $('fEmail').value = 'not-an-email';
+      await saveStore();
+      ok('store email: an invalid one is refused', /valid email/.test(toast()) && dbStore(7).email === '', toast());
+      $('fEmail').value = 'accounts@uma.example'; $('fPhone').value = '0412 000 111';
+      await saveStore();
+      ok('store email and phone saved', dbStore(7).email === 'accounts@uma.example' && dbStore(7).phone === '0412 000 111', dbStore(7));
+      await openInv();
+      INV.open = null; toggleInvoice(k7);
+      const sendBtns = () => [...document.querySelectorAll('.inv-detail .inv-actions button')].filter(b => /WhatsApp|Email/.test(text(b)));
+      ok('invoice: 💬 WhatsApp and ✉️ Email buttons', sendBtns().map(text).join() === '💬 WhatsApp,✉️ Email'
+        && sendBtns().every(b => !b.classList.contains('off')), sendBtns().map(b => b.outerHTML));
+      const filesBefore = Object.keys(M.files).length;
+      await sendInvoice(k7, 'whatsapp');
+      const go = $('sendGo');
+      const inv7 = M.db.invoices.find(i => i.store_id === 7);
+      const msg = decodeURIComponent(go.href.split('?text=')[1] || '');
+      ok('WhatsApp: saves the invoice, uploads its PDF, opens the store\'s chat with the template', !$('sendSheet').hidden && !!inv7
+        && Object.keys(M.files).length === filesBefore + 1 && Object.keys(M.files).at(-1).startsWith(`invoice-pdfs/${D.slice(0, 7)}/${yymmdd}-007-`)
+        && go.href.startsWith('https://wa.me/61412000111?text=') && go.target === '_blank'
+        && msg.startsWith(`Hi Uma Mart, invoice ${yymmdd}-007 (${D.split('-').reverse().join('/')}): ${money(inv7.total - M.db.invoice_credits
+          .filter(c => c.store_id === 7 && c.delivery_date === D).reduce((t, c) => t + Number(c.amount), 0))}, Online.\nhttps://mock.supabase.co/storage/v1/object/sign/invoice-pdfs/`)
+        && msg.endsWith(`?token=t${60 * 86400}`) && $('sendSubject').hidden, [go.href, Object.keys(M.files)]);
+      ok('WhatsApp: shows who it goes to; not marked sent until opened', /To Uma Mart · \+61412000111/.test(text($('sendTo'))) && !inv7.sent_at);
+      $('sendText').value = 'Edited message'; updateSendLink();
+      ok('the message can be changed before sending', go.href === 'https://wa.me/61412000111?text=Edited%20message');
+      await sendOpened();
+      await until(() => $('sendSheet').hidden);
+      ok('opening WhatsApp marks the invoice sent and closes the sheet', !!M.db.invoices.find(i => i.store_id === 7).sent_at && /sent to Uma Mart/.test(toast()), toast());
+      await sendInvoice(k7, 'email');
+      const mail = $('sendGo').href;
+      ok('Email: mailto the store with subject and the template', mail.startsWith(`mailto:accounts@uma.example?subject=${encodeURIComponent(`Invoice ${yymmdd}-007 from Test Bakery (Example)`)}&body=`)
+        && decodeURIComponent(mail.split('&body=')[1]).startsWith('Hi Uma Mart,\r\nInvoice ') && /sign%2Finvoice-pdfs%2F/.test(mail)
+        && !$('sendGo').hasAttribute('target') && !$('sendSubject').hidden, mail);
+      closeSendSheet();
+      await sendInvoice(`6|${D}`, 'email');
+      ok('a store without an email: says so, nothing opens', /Anda Chowk has no email: add it in Stores/.test(toast()) && $('sendSheet').hidden, toast());
+      M.setMissingRpc('storage', true);
+      await sendInvoice(k7, 'whatsapp');
+      ok('no storage folder yet: says to re-run schema.sql', /re-run supabase\/schema\.sql/i.test(toast()) && $('sendSheet').hidden, toast());
+      M.setMissingRpc('storage', false);
+      // the preview offers WhatsApp / Email when the store has them
+      await previewInvoice(k7);
+      ok('preview: WhatsApp and Email actions', ['💬 WhatsApp', '✉️ Email'].every(l => [...document.querySelectorAll('#pdfActions button')].map(text).includes(l)));
+      closePreview();
+      // admin edits the templates
+      ok('templates: admin sees the editor', !$('invTemplates').hidden);
+      $('invTemplates').open = true;
+      await loadTemplates();
+      ok('templates loaded', $('tplEmailSubject').value === 'Invoice {number} from {business}' && /\{link\}/.test($('tplWhatsapp').value));
+      $('tplWhatsapp').value = 'G\'day {contact}, {number} is {amount}';
+      await saveTemplates();
+      ok('templates saved', M.db.business_settings[0].whatsapp_template === 'G\'day {contact}, {number} is {amount}' && /saved/.test(toast()));
+      await sendInvoice(k7, 'whatsapp');
+      ok('new template used; link added at the end', decodeURIComponent($('sendGo').href.split('?text=')[1])
+        .startsWith(`G'day Uma Mart, ${yymmdd}-007 is $3.00\n\nhttps://mock.supabase.co/`), $('sendGo').href);
+      closeSendSheet();
+      resetTemplates();
+      await saveTemplates();
+      ok('Use default puts the standard templates back', M.db.business_settings[0].whatsapp_template === DEFAULT_TEMPLATES.whatsapp_template);
+      $('invTemplates').open = false;
+    }
+
     // ── routes still work
     showPage('stores');
     openEditStore(4); pickFormRoute(2); await saveStore();
@@ -451,6 +522,11 @@ window.runTests = async function () {
     $('crAmount').value = '1'; $('crReason').value = 'broken pack';
     await addCredit(`7|${D}`);
     ok('baker gives a credit', M.db.invoice_credits.length === 2 && M.db.invoice_credits[1].updated_by === 'u-baker');
+    ok('baker: no template editor', $('invTemplates').hidden);
+    await sendInvoice(`7|${D}`, 'whatsapp');
+    ok('baker sends by WhatsApp (PDF uploaded by the baker)', !$('sendSheet').hidden && Object.values(M.files).at(-1).by === 'u-baker'
+      && $('sendGo').href.startsWith('https://wa.me/61412000111?text=Hi%20Uma%20Mart'), $('sendGo').href);
+    closeSendSheet();
 
     // ════ DRIVER ═══════════════════════════════════════════════════════
     await login('driver@test.com');

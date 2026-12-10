@@ -345,5 +345,16 @@ const firstSent = (await db.query('select sent_at::text s from public.invoices w
 await as(db, 'admin', 'select public.mark_invoices_sent($1)', [[i8.id]]);
 ok('sent date is the first time', (await db.query('select sent_at::text s from public.invoices where id = $1', [i8.id])).rows[0].s === firstSent);
 
+// Sending by WhatsApp / email: store email, message templates
+ok('admin saves a store email', !(await as(db, 'admin', `update public.stores set email = 'accounts@store.example' where id = 3`)).error);
+ok('store email must look like an email', !!(await as(db, 'admin', `update public.stores set email = 'nope' where id = 3`)).error);
+ok('baker cannot change a store email', (await as(db, 'baker', `update public.stores set email = 'x@y.example' where id = 3 returning id`)).rows?.length === 0
+  && (await db.query('select email from public.stores where id = 3')).rows[0].email === 'accounts@store.example');
+const tpl = (await as(db, 'baker', 'select whatsapp_template, email_subject, email_template from public.business_settings')).rows?.[0] || {};
+ok('default templates (baker can read them)', /\{link\}/.test(tpl.whatsapp_template) && tpl.email_subject === 'Invoice {number} from {business}'
+  && /\{amount\}/.test(tpl.email_template), tpl);
+ok('only admins edit templates', (await as(db, 'baker', `update public.business_settings set email_subject = 'x' returning id`)).rows?.length === 0
+  && !(await as(db, 'admin', `update public.business_settings set email_subject = 'Your invoice {number}'`)).error);
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
