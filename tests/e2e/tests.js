@@ -33,6 +33,7 @@ window.runTests = async function () {
   const invSum = (inv, label) => { const r = inv.sums.find(([l]) => l === label); return r ? money(r[1]) : ''; };
 
   async function login(email) {
+    await ARCHIVE.done;  // background PDF uploads finish before switching user
     if (currentUser) await signOutNow();
     $('loginEmail').value = email; $('loginPassword').value = 'pw';
     await signIn();
@@ -275,6 +276,17 @@ window.runTests = async function () {
     await invoicePdf(k7);
     ok('Save PDF of one invoice: issued and saved', savedName === `invoice-${yymmdd}-007.pdf` && M.db.invoices.some(i => i.store_id === 7 && i.total === 10)
       && pdfPages() === 1 && pdfHas('Balance due: $8.00'), [savedName, pdfPages()]);
+    await ARCHIVE.done;
+    {
+      const inv7 = M.db.invoices.find(i => i.store_id === 7);
+      const l7 = M.db.invoice_links.filter(l => l.invoice_id === inv7.id);
+      ok('saved invoice: its PDF also stored for Google Drive, in the background', l7.length === 1 && l7[0].amount === 8
+        && !!M.files[`invoice-pdfs/${l7[0].path}`] && M.files[`invoice-pdfs/${l7[0].path}`].type === 'application/pdf', l7);
+      const n = M.db.invoice_links.length;
+      await invoicePdf(k7);
+      await ARCHIVE.done;
+      ok('saving it again stores nothing new (same amount)', M.db.invoice_links.length === n);
+    }
     $('invoices-search').value = 'hamara';
     renderInvoiceList();
     ok('search filters the list', filteredInvoiceRows().length === 1 && document.querySelectorAll('#invList .inv-item').length === 1);
@@ -576,7 +588,12 @@ window.runTests = async function () {
     ok('driver: tabs Route/Totals, starts on Route', visibleTabs() === 'route,totals' && activePage() === 'route');
     ok('driver: Save PDF + Print invoices', JSON.stringify([...document.querySelectorAll('#page-route .route-actions button')].map(b => text(b))) === JSON.stringify(['📄 Save PDF', '🖨 Print invoices']));
     lastPdf = null;
+    M.db.invoice_links.length = 0;
     await printInvoices();
+    await ARCHIVE.done;
+    ok('driver: printed invoices stored for Google Drive (one PDF each)', M.db.invoices.length > 0
+      && M.db.invoices.every(i => M.db.invoice_links.filter(l => l.invoice_id === i.id).length === 1)
+      && Object.values(M.files).at(-1).by === 'u-driver' && !/not stored/.test(toast()), [M.db.invoices.length, M.db.invoice_links.length, toast()]);
     const d7 = await invData(7);
     ok('driver prints invoices with store prices', pdfPages() === 4 && d7.rows[0].price === 2.5 && d7.rows[0].qty === 2 && pdfHas('$2.50'), [pdfPages(), d7.rows]);
     Object.assign(M.db.business_settings[0], { fuel_levy: 2, freight_fee: 5, freight_under: 50 });

@@ -541,7 +541,7 @@ async function previewInvoice(key) {
       { label: canShareFiles() ? '📤 Share' : '📤 Send (save PDF)', run: async () => {
         if (!(await sharePdfDoc(doc, filename, `Invoice ${rec.no}`))) return;  // straight from the tap
         closePreview();
-        await saveSentInvoice(rec);
+        await saveSentInvoice(rec, biz);
       } },
       ...Object.entries(CHANNELS).filter(([ch]) => sendAddress(rec.store, ch)).map(([ch, c]) =>
         ({ label: `${c.icon} ${c.name}`, run: async () => { closePreview(); await sendInvoice(key, ch); } })),
@@ -556,10 +556,11 @@ async function previewInvoice(key) {
 
 // After an invoice was shared: save it (if tracked) and note that it was sent.
 // Warns if the order changed between the preview and saving.
-async function saveSentInvoice(rec) {
+async function saveSentInvoice(rec, biz) {
   try {
     const [saved] = await invoiceRecs([{ storeId: rec.storeId, date: rec.date }], true);
     if (saved?.invoiceId) await sb.rpc('mark_invoices_sent', { p_ids: [saved.invoiceId] });
+    if (saved) archiveInvoices([saved], biz);
     if (saved && Math.abs((saved.total - creditsTotal(saved)) - (rec.total - creditsTotal(rec))) > 0.004) {
       showToast('⚠️ The order changed while sending: the saved invoice differs from the one sent. Send it again.');
     }
@@ -656,6 +657,34 @@ async function invoiceLink(rec, biz, doc) {
 
   doc ||= await invoicesPdf([rec], biz, `Invoice ${rec.no}`);
   return storePdfLink(doc, `${rec.no}-${randomCode()}`, rec.date.slice(0, 7), { invoice_id: rec.invoiceId, number: rec.no, amount: due });
+}
+
+// ── COPY FOR GOOGLE DRIVE ────────────────────────────────────────────────────
+// Every saved invoice's PDF also goes to private storage, in the background
+// after printing / saving / sending (skipped if it's there with the same
+// amount). The Drive script (backup/drive-backup.gs) files each one under its
+// store every night.
+const ARCHIVE = { queue: [], done: Promise.resolve() };
+function archiveInvoices(recs, biz) {
+  const add = recs.filter(r => r.invoiceId);
+  if (!add.length || !biz) return ARCHIVE.done;
+  const idle = !ARCHIVE.queue.length;
+  ARCHIVE.queue.push(...add.map(rec => ({ rec, biz })));
+  if (idle) ARCHIVE.done = runArchive();
+  return ARCHIVE.done;
+}
+async function runArchive() {
+  let failed = 0, lastError = null;
+  while (ARCHIVE.queue.length) {
+    if (!currentUser) { ARCHIVE.queue.length = 0; return; }  // signed out: stored next time it's saved
+    const { rec, biz } = ARCHIVE.queue[0];
+    try { await invoiceLink(rec, biz); } catch (e) { failed++; lastError = e; }
+    ARCHIVE.queue.shift();
+  }
+  if (failed) {
+    console.warn('Invoice PDFs not stored for Drive:', lastError);
+    showToast(`⚠️ ${failed} invoice PDF${failed > 1 ? 's' : ''} not stored for Google Drive: ${friendlyError(lastError)}`);
+  }
 }
 
 // A new link to a statement PDF (statements change with every payment, so no reuse)
@@ -980,6 +1009,7 @@ async function printInvoices() {
       + `(${changed.map(r => r.store.name).join(', ')}) and will print as saved. Add a credit, or ask an admin to unlock `
       + 'it in Invoices. Print anyway?')) return;
     await deliverPdf(await invoicesPdf(recs, biz, `Invoices ${auDate(date)}`), `invoices-${date}.pdf`, 'print');
+    archiveInvoices(recs, biz);
   } catch (error) {
     showToast('⚠️ ' + friendlyError(error));
   } finally {
@@ -1285,6 +1315,7 @@ async function invoiceRowsPdf(rows, mode, filename, title) {
   if (!biz) return;
   const recs = await invoiceRecs(rows.map(x => ({ storeId: x.storeId, date: x.date })), true);
   await deliverPdf(await invoicesPdf(recs, biz, title), filename, mode);
+  archiveInvoices(recs, biz);
 }
 
 async function invoicePdf(key) {

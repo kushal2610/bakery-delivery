@@ -363,8 +363,9 @@ const addLink = (who, code, url = pdfUrl, exp = `now() + interval '60 days'`) =>
    values ($1, $2, $3, 10, 'p.pdf', $4, ${exp})`, [code, i8.id, i8.number, url]);
 const goodCode = `${i8.number}-abcdefghij`;
 ok('baker makes an invoice link', !(await addLink('baker', goodCode)).error);
-ok('driver and visitors cannot make links', !!(await addLink('driver', `${i8.number}-bbbbbbbbbb`)).error
+ok('driver stores invoice links too (prints on the Route tab); visitors cannot', !(await addLink('driver', `${i8.number}-bbbbbbbbbb`)).error
   && !!(await addLink(null, `${i8.number}-cccccccccc`)).error);
+ok('a user with no role cannot make links', !!(await addLink('nobody', `${i8.number}-ffffffffff`)).error);
 ok('a link code is the invoice number + 10 characters', !!(await addLink('admin', `${i8.number}-short`)).error);
 ok('a link can only point to this kind of storage link', !!(await addLink('admin', `${i8.number}-dddddddddd`, 'https://evil.example/x.pdf')).error);
 ok('visitors cannot list links', !!(await as(db, null, 'select * from public.invoice_links')).error);

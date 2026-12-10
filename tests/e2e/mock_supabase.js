@@ -55,12 +55,12 @@
   const READ = {
     stores: ANY, products: ANY, order_items: ANY, business_settings: ANY,
     prices: ['admin'], order_item_prices: ['admin'], deliveries: ['admin'], production: ['admin', 'baker'],
-    invoices: ANY, invoice_lines: ANY, invoice_credits: ANY, customer_payments: ['admin'], opening_balances: ['admin'], invoice_links: ['admin', 'baker'],
+    invoices: ANY, invoice_lines: ANY, invoice_credits: ANY, customer_payments: ['admin'], opening_balances: ['admin'], invoice_links: ANY,
   };
   const WRITE = {
     stores: ['admin'], products: ['admin'], order_items: ['admin'], prices: ['admin'], deliveries: ['admin'],
     production: ['admin', 'baker'], order_item_prices: [], profiles: [], business_settings: ['admin'],
-    invoices: [], invoice_lines: [], invoice_credits: ['admin', 'baker'], customer_payments: ['admin'], opening_balances: ['admin'], invoice_links: ['admin', 'baker'],
+    invoices: [], invoice_lines: [], invoice_credits: ['admin', 'baker'], customer_payments: ['admin'], opening_balances: ['admin'], invoice_links: ANY,
   };
   const DELETE = { invoice_credits: ['admin'] };  // who may delete, where it differs from WRITE
   const log = [];
@@ -121,7 +121,7 @@
     || ('abn' in v && v.abn !== '' && !/^\d{11}$/.test(String(v.abn).replace(/\s/g, '')))
     || ('email' in v && v.email !== '' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.email))
     || ('payment_mode' in v && v.payment_mode != null && !['cash', 'online', 'unpaid'].includes(v.payment_mode))
-    || ('amount' in v && !(t === 'opening_balances' ? Number(v.amount) >= 0 : Number(v.amount) > 0))
+    || ('amount' in v && t !== 'invoice_links' && !(t === 'opening_balances' ? Number(v.amount) >= 0 : Number(v.amount) > 0))
     || ('method' in v && !['cash', 'online'].includes(v.method));
 
   class Query {
@@ -217,7 +217,7 @@
       async upload(path, blob, opts = {}) {
         await new Promise(r => setTimeout(r, LATENCY));
         if (missingRpcs.has('storage')) return { data: null, error: { message: 'Bucket not found' } };
-        if (bucket !== 'invoice-pdfs' || !['admin', 'baker'].includes(role())) return { data: null, error: rlsError() };
+        if (bucket !== 'invoice-pdfs' || !ANY.includes(role())) return { data: null, error: rlsError() };
         if (opts.contentType !== 'application/pdf') return { data: null, error: { message: 'mime type not supported' } };
         if (files[`${bucket}/${path}`] && !opts.upsert) return { data: null, error: { message: 'The resource already exists' } };
         files[`${bucket}/${path}`] = { type: opts.contentType, size: blob.size, by: session.user.id };
@@ -225,7 +225,7 @@
       },
       async createSignedUrl(path, expiresIn) {
         await new Promise(r => setTimeout(r, LATENCY));
-        if (!['admin', 'baker'].includes(role()) || !files[`${bucket}/${path}`]) return { data: null, error: { message: 'Object not found' } };
+        if (!ANY.includes(role()) || !files[`${bucket}/${path}`]) return { data: null, error: { message: 'Object not found' } };
         return { data: { signedUrl: `https://mock.supabase.co/storage/v1/object/sign/${bucket}/${path}?token=t${expiresIn}` }, error: null };
       },
     }),

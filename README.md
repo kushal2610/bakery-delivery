@@ -247,11 +247,23 @@ backup below.
 ## Monthly backup to Google Drive
 
 [backup/drive-backup.gs](backup/drive-backup.gs) is a Google Apps Script that
-runs in your own Google account. On the 1st of every month (3 am Sydney time) it
-copies **every table** (stores, orders, prices, invoices, credits, payments, …)
-into a new folder **Bakery backups / Backup YYYY-MM-DD** in your Google Drive,
-one CSV file per table, and emails you a short summary. Old backups are kept.
-If a backup fails, Google emails you the error.
+runs in your own Google account. It does two things:
+
+- **Invoice PDFs, every night (2 am Sydney time):** each saved invoice goes
+  into **Bakery invoices / <Store> / <month> / <invoice no>.pdf**, e.g.
+  `Bakery invoices / Uma Mart / 2026-12 / 261210-007.pdf`. When an invoice is
+  saved (printed, saved as PDF or sent, by anyone), the app also stores its PDF
+  in Supabase in the background; the script copies the new ones. If an
+  invoice is saved again with a different amount (after an admin unlocked it),
+  the new PDF replaces the old file. PDFs copied more than 62 days ago are
+  then removed from Supabase so its free storage doesn't fill up (their links
+  have expired by then); Drive keeps them.
+- **Every table, on the 1st of every month (3 am):** stores, orders, prices,
+  invoices, credits, payments, … into a new folder **Bakery backups / Backup
+  YYYY-MM-DD**, one CSV file per table, and an email with a short summary. Old
+  backups are kept.
+
+If a run fails, Google emails you the error.
 
 Set up once (about 10 minutes):
 
@@ -275,11 +287,16 @@ Set up once (about 10 minutes):
    the function list at the top → **Run**. Google asks you to allow access to
    Drive, email and outside connections. If it says "Google hasn't verified
    this app", that's because it's your own script: **Advanced → Go to Bakery
-   backup**. It makes the first backup straight away; check your Drive and
-   email.
+   backup**. It makes the first backup and copies the invoices straight away;
+   check your Drive and email.
 
-To back up at any other time, run `backupNow`. To stop, delete the trigger
-(⏰ **Triggers**, left) or delete the `drive-backup` key in Supabase.
+**Already set up the backup before?** Paste the new `backup/drive-backup.gs`
+over the old one, **Save**, and run `setUpMonthlyBackup` once more: that adds
+the nightly invoice copy (the first run copies every invoice stored so far).
+
+To back up at any other time, run `backupNow`; to copy invoices now, run
+`copyInvoicesNow`. To stop, delete the triggers (⏰ **Triggers**, left) or
+delete the `drive-backup` key in Supabase.
 
 **Restoring:** each backup folder has a README.txt with the steps: run
 `supabase/schema.sql` on an empty database, then import the CSV files in

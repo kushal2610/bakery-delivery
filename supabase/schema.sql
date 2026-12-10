@@ -23,8 +23,8 @@
 --     invoice credits               edit    add     view   (off the next unprinted invoice; only admins remove)
 --     customer payments, balances   edit     -       -     (invoice_balances(), store_accounts())
 --     message templates             edit    view    view   (business_settings)
---     invoice PDFs for links        add     add      -     (storage bucket invoice-pdfs, private)
---     short invoice links           add     add      -     (anyone with a link opens its PDF: invoice_link())
+--     invoice PDFs (links, Drive)   add     add     add    (storage bucket invoice-pdfs, private)
+--     short invoice links           add     add     add    (anyone with a link opens its PDF: invoice_link())
 --
 --   • Money lives in separate admin-only tables, because RLS works per row:
 --     a column can't be hidden from a role that may read the row.
@@ -871,12 +871,16 @@ create index if not exists invoice_links_number on public.invoice_links (number)
 alter table public.invoice_links enable row level security;
 revoke all on public.invoice_links from anon;
 revoke update, delete, truncate on public.invoice_links from authenticated;
+-- Anyone who saves invoices (drivers print them on the Route tab) stores
+-- their PDFs for Google Drive and links: earlier names of these rules first
 drop policy if exists "invoice links: admins+bakers read" on public.invoice_links;
-create policy "invoice links: admins+bakers read" on public.invoice_links for select to authenticated
-  using ((select public.app_role()) in ('admin', 'baker'));
 drop policy if exists "invoice links: admins+bakers add" on public.invoice_links;
-create policy "invoice links: admins+bakers add" on public.invoice_links for insert to authenticated
-  with check ((select public.app_role()) in ('admin', 'baker'));
+drop policy if exists "invoice links: any role reads" on public.invoice_links;
+create policy "invoice links: any role reads" on public.invoice_links for select to authenticated
+  using ((select public.app_role()) is not null);
+drop policy if exists "invoice links: any role adds" on public.invoice_links;
+create policy "invoice links: any role adds" on public.invoice_links for insert to authenticated
+  with check ((select public.app_role()) is not null);
 
 -- For the link page (anyone with the link, no login): the PDF's storage
 -- link for one code, or null if unknown or expired. Reveals nothing else.
@@ -901,14 +905,17 @@ begin
     values ('invoice-pdfs', 'invoice-pdfs', false, 5242880, array['application/pdf'])
     on conflict (id) do update set public = false, file_size_limit = 5242880, allowed_mime_types = array['application/pdf']
   $sql$;
-  -- Admins and bakers send invoices: they may add PDFs and make links to them.
-  -- Nobody can change or delete one through the app; anyone else gets nothing.
+  -- Invoice PDFs are added by whoever saves invoices (any role); each night
+  -- the Drive script copies them to Google Drive. Nobody can change or delete
+  -- one through the app; visitors get nothing.
   execute 'drop policy if exists "invoice pdfs: admins+bakers add" on storage.objects';
-  execute $sql$create policy "invoice pdfs: admins+bakers add" on storage.objects for insert to authenticated
-    with check (bucket_id = 'invoice-pdfs' and (select public.app_role()) in ('admin', 'baker'))$sql$;
   execute 'drop policy if exists "invoice pdfs: admins+bakers read" on storage.objects';
-  execute $sql$create policy "invoice pdfs: admins+bakers read" on storage.objects for select to authenticated
-    using (bucket_id = 'invoice-pdfs' and (select public.app_role()) in ('admin', 'baker'))$sql$;
+  execute 'drop policy if exists "invoice pdfs: any role adds" on storage.objects';
+  execute $sql$create policy "invoice pdfs: any role adds" on storage.objects for insert to authenticated
+    with check (bucket_id = 'invoice-pdfs' and (select public.app_role()) is not null)$sql$;
+  execute 'drop policy if exists "invoice pdfs: any role reads" on storage.objects';
+  execute $sql$create policy "invoice pdfs: any role reads" on storage.objects for select to authenticated
+    using (bucket_id = 'invoice-pdfs' and (select public.app_role()) is not null)$sql$;
 end $$;
 
 

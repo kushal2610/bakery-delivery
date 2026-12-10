@@ -7,28 +7,63 @@ const code = readFileSync(new URL('../backup/drive-backup.gs', import.meta.url),
 let pass = 0, fail = 0;
 const ok = (name, cond, extra = '') => { cond ? pass++ : fail++; console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${cond ? '' : '  ' + JSON.stringify(extra)}`); };
 
-function setup({ props, missing = [], failTable = null, rows = {} }) {
-  const calls = [], files = [], mails = [], triggers = [], folders = [];
+// A tiny PostgREST filter: eq / gt / in / not.is.null on the rows of a table
+function filterRows(list, url) {
+  const q = new URL(url).searchParams;
+  return list.filter(r => [...q.entries()].every(([k, v]) => {
+    if (['select', 'order', 'limit', 'offset'].includes(k)) return true;
+    if (v === 'not.is.null') return r[k] != null;
+    if (v.startsWith('gt.')) return String(r[k]) > v.slice(3);
+    if (v.startsWith('in.(')) return v.slice(4, -1).split(',').includes(String(r[k]));
+    return true;
+  }));
+}
+
+function setup({ props, missing = [], failTable = null, rows = {}, storage = {}, failDownload = null }) {
+  const calls = [], files = [], mails = [], triggers = [], folders = [], deleted = [];
   const folder = name => {
     const f = { name, children: [], files: [],
-      createFolder(n) { const c = folder(n); this.children.push(c); folders.push(c); return c; },
+      createFolder(n) { const c = folder(n); c.parent = this; this.children.push(c); folders.push(c); return c; },
       getFoldersByName(n) { const m = this.children.filter(c => c.name === n); let i = 0; return { hasNext: () => i < m.length, next: () => m[i++] }; },
-      createFile(n, content, type) { const file = { folder: this.name, name: n, content, type }; this.files.push(file); files.push(file); return file; },
+      getFilesByName(n) { const m = this.files.filter(x => x.name === n && !x.trashed); let i = 0; return { hasNext: () => i < m.length, next: () => m[i++] }; },
+      createFile(n, content, type) {
+        const file = typeof n === 'object' ? { folder: this, name: n.name, content: n.bytes, type: n.type } : { folder: this, name: n, content, type };
+        file.setTrashed = t => { file.trashed = t; };
+        this.files.push(file); files.push(file); return file;
+      },
       getUrl: () => `https://drive.google.com/drive/folders/${name.replace(/\W/g, '')}` };
     return f;
   };
   const root = folder('My Drive');
+  const resp = (c, body, blob) => ({ getResponseCode: () => c, getContentText: () => body,
+    getBlob: () => ({ ...blob, setName(n) { this.name = n; return this; } }) });
   const ctx = {
-    PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = v; } }) },
     DriveApp: { getRootFolder: () => root },
     UrlFetchApp: { fetch(url, opts) {
-      calls.push({ url, headers: opts.headers });
+      calls.push({ url, headers: opts.headers, method: opts.method || 'get', payload: opts.payload });
+      const st = url.match(/\/storage\/v1\/object\/(list\/)?invoice-pdfs\/?(.*)$/);
+      if (st) {  // Supabase storage: { 'YYYY-MM/file.pdf': { created_at, bytes } }
+        if (st[1]) {
+          const { prefix, offset, limit } = JSON.parse(opts.payload);
+          const names = Object.keys(storage).filter(p => p.startsWith(prefix)).map(p => p.slice(prefix.length));
+          const out = [...new Set(names.map(n => n.split('/')[0]))].sort().map(n => names.includes(n)
+            ? { name: n, id: 'obj', created_at: storage[prefix + n].created_at } : { name: n, id: null });
+          return resp(200, JSON.stringify(out.slice(offset, offset + limit)));
+        }
+        if (opts.method === 'delete') {
+          JSON.parse(opts.payload).prefixes.forEach(p => { deleted.push(p); delete storage[p]; });
+          return resp(200, '[]');
+        }
+        const path = decodeURIComponent(st[2]);
+        if (path === failDownload) return resp(500, 'boom');
+        return storage[path] ? resp(200, '', { bytes: storage[path].bytes, type: 'application/pdf' }) : resp(400, '{"error":"not_found"}');
+      }
       const table = url.match(/\/rest\/v1\/(\w+)\?/)[1];
       const offset = Number(url.match(/offset=(\d+)/)[1]), limit = Number(url.match(/limit=(\d+)/)[1]);
-      const resp = (c, body) => ({ getResponseCode: () => c, getContentText: () => body });
       if (missing.includes(table)) return resp(404, '{"code":"PGRST205"}');
       if (table === failTable) return resp(401, '{"message":"Invalid API key"}');
-      return resp(200, JSON.stringify((rows[table] || []).slice(offset, offset + limit)));
+      return resp(200, JSON.stringify(filterRows(rows[table] || [], url).slice(offset, offset + limit)));
     } },
     Utilities: { formatDate: () => '2026-12-01' },
     MimeType: { CSV: 'text/csv', PLAIN_TEXT: 'text/plain' },
@@ -39,7 +74,7 @@ function setup({ props, missing = [], failTable = null, rows = {} }) {
       deleteTrigger: x => triggers.splice(triggers.indexOf(x.t), 1),
       newTrigger(fn) {
         const t = { fn };
-        const b = { timeBased: () => b, onMonthDay: d => (t.day = d, b), atHour: h => (t.hour = h, b),
+        const b = { timeBased: () => b, onMonthDay: d => (t.day = d, b), everyDays: n => (t.everyDays = n, b), atHour: h => (t.hour = h, b),
           inTimezone: z => (t.tz = z, b), create: () => (triggers.push(t), t) };
         return b;
       },
@@ -47,7 +82,7 @@ function setup({ props, missing = [], failTable = null, rows = {} }) {
   };
   vm.createContext(ctx);
   vm.runInContext(code, ctx);
-  return { ctx, calls, files, mails, triggers, root, folders };
+  return { ctx, calls, files, mails, triggers, root, folders, deleted, props, storage };
 }
 
 const PROPS = { SUPABASE_URL: 'https://abc.supabase.co/', SUPABASE_SECRET_KEY: 'sb_secret_test' };
@@ -108,9 +143,64 @@ const stores = [{ id: 1, name: 'Mum\'s "Provider", Toongabbie', area: 'Toongabbi
   const t = setup({ props: PROPS });
   t.ctx.setUpMonthlyBackup();
   t.ctx.setUpMonthlyBackup();
-  ok('one monthly trigger: 1st of the month, 3 am Sydney (re-running doesn\'t add more)', t.triggers.length === 1
-    && JSON.stringify(t.triggers[0]) === JSON.stringify({ fn: 'backupNow', day: 1, hour: 3, tz: 'Australia/Sydney' }), t.triggers);
+  ok('two triggers: tables on the 1st at 3 am, invoices every night at 2 am, Sydney (re-running doesn\'t add more)', t.triggers.length === 2
+    && JSON.stringify(t.triggers[0]) === JSON.stringify({ fn: 'backupNow', day: 1, hour: 3, tz: 'Australia/Sydney' })
+    && JSON.stringify(t.triggers[1]) === JSON.stringify({ fn: 'copyInvoicesNow', everyDays: 1, hour: 2, tz: 'Australia/Sydney' }), t.triggers);
   ok('setting up also makes a backup straight away', t.mails.length === 2);
+}
+
+// 6. Invoice PDFs into a folder per store, every night
+{
+  const ago = days => new Date(Date.now() - days * 86400e3).toISOString();
+  const link = (code, invoice_id, path, created_at) => ({ code, invoice_id, number: code.slice(0, 10), path, created_at });
+  const rows = {
+    stores: [{ id: 3, name: 'Hamara Gaadi (Kellyville)' }, { id: 7, name: 'Uma Mart / Blacktown' }],
+    invoices: [{ id: 1, store_id: 3, delivery_date: '2026-10-05', number: '261005-003' },
+               { id: 2, store_id: 7, delivery_date: '2026-12-01', number: '261201-007' },
+               { id: 3, store_id: 3, delivery_date: '2026-12-01', number: '261201-003' }],
+    invoice_links: [
+      link('261005-003-aaaaaaaaaa', 1, '2026-10/261005-003-aaaaaaaaaa.pdf', ago(70)),
+      link('st261005-003-bbbbbbbbbb', null, '2026-10/st261005-003-bbbbbbbbbb.pdf', ago(69)),
+      link('261201-007-cccccccccc', 2, '2026-12/261201-007-cccccccccc.pdf', ago(3)),
+      link('261201-003-dddddddddd', 3, '2026-12/261201-003-dddddddddd.pdf', ago(2)),
+      link('261201-003-eeeeeeeeee', 3, '2026-12/261201-003-eeeeeeeeee.pdf', ago(1)),  // newer version
+    ],
+  };
+  const storage = Object.fromEntries(rows.invoice_links.map(l => [l.path, { created_at: l.created_at, bytes: `PDF ${l.code}` }]));
+  const t = setup({ props: { ...PROPS }, rows, storage });
+  const summary = t.ctx.copyInvoicesNow();
+  const pdfs = t.files.filter(f => !f.trashed).map(f => `${f.folder.parent.parent.name}/${f.folder.parent.name}/${f.folder.name}/${f.name}=${f.content}`).sort();
+  ok('each invoice in Bakery invoices / <store> / <month> / <number>.pdf (statements not copied)', JSON.stringify(pdfs) === JSON.stringify([
+    'Bakery invoices/Hamara Gaadi (Kellyville)/2026-10/261005-003.pdf=PDF 261005-003-aaaaaaaaaa',
+    'Bakery invoices/Hamara Gaadi (Kellyville)/2026-12/261201-003.pdf=PDF 261201-003-eeeeeeeeee',
+    'Bakery invoices/Uma Mart - Blacktown/2026-12/261201-007.pdf=PDF 261201-007-cccccccccc',
+  ]), pdfs);
+  ok('only the newest version of an invoice is copied', !t.calls.some(c => c.url.includes('dddddddddd')));
+  ok('remembers how far it got', t.props.INVOICES_COPIED_UNTIL === rows.invoice_links.at(-1).created_at);
+  ok('PDFs over 62 days old removed from Supabase once copied (invoice and statement); newer kept',
+    JSON.stringify(t.deleted.sort()) === JSON.stringify(['2026-10/261005-003-aaaaaaaaaa.pdf', '2026-10/st261005-003-bbbbbbbbbb.pdf'])
+    && Object.keys(t.storage).length === 3, t.deleted);
+  ok('summary says what happened', /copied to Google Drive: 3/.test(summary) && /removed from Supabase: 2/.test(summary), summary);
+  // The next night: nothing new, nothing copied again
+  const before = t.files.length;
+  t.ctx.copyInvoicesNow();
+  ok('next run: only new invoices (none)', t.files.length === before);
+  // An invoice saved again (unlocked + reissued): the new PDF replaces the old file
+  rows.invoice_links.push(link('261201-007-ffffffffff', 2, '2026-12/261201-007-ffffffffff.pdf', ago(0)));
+  t.storage['2026-12/261201-007-ffffffffff.pdf'] = { created_at: ago(0), bytes: 'PDF v2' };
+  t.ctx.copyInvoicesNow();
+  const uma = t.files.filter(f => f.name === '261201-007.pdf');
+  ok('a newer version replaces the old file in Drive', uma.length === 2 && uma[0].trashed && !uma[1].trashed && uma[1].content === 'PDF v2');
+  // Nothing removed from storage before it has been copied
+  const t2 = setup({ props: { ...PROPS }, rows: { ...rows, invoice_links: rows.invoice_links.slice(0, 1) },
+    storage: { ...storage }, failDownload: '2026-10/261005-003-aaaaaaaaaa.pdf' });
+  let err = '';
+  try { t2.ctx.copyInvoicesNow(); } catch (e) { err = e.message; }
+  ok('a failed copy stops with the reason and removes nothing', /Copying invoice 261005-003 failed \(500\)/.test(err)
+    && !t2.deleted.length && !t2.props.INVOICES_COPIED_UNTIL, err);
+  // Gone from storage (e.g. removed earlier): skipped, not an error
+  const t3 = setup({ props: { ...PROPS }, rows: { ...rows, invoice_links: rows.invoice_links.slice(2, 3) }, storage: {} });
+  ok('a PDF no longer in storage is skipped', /no longer stored/.test(t3.ctx.copyInvoicesNow()) && !t3.files.length);
 }
 
 // 5. Every table in supabase/schema.sql is backed up
