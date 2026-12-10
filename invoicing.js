@@ -1021,14 +1021,15 @@ async function printInvoices() {
 // ── INVOICES TAB ─────────────────────────────────────────────────────────────
 const INV = { from: '', to: '', rows: [], open: null, seq: 0, busy: false, view: 'invoices' };
 
-const STATUS_OPTIONS = [['all', 'All'], ['draft', 'Not issued'], ['issued', 'Issued'], ['changed', 'Order changed'],
+const STATUS_OPTIONS = [['all', 'All'], ['draft', 'Not issued'], ['issued', 'Issued'],
+  ['sent', 'Sent to the store'], ['notsent', 'Not sent yet'], ['changed', 'Order changed'],
   ['unpaid', 'Unpaid', true], ['paid', 'Paid', true]];  // true = admin only (payments)
 const PAY_STATUS = { paid: { label: 'Paid', cls: 'ok' }, part: { label: 'Part paid', cls: 'part' }, unpaid: { label: 'Unpaid', cls: 'bad' } };
 const invKey = (s, d) => `${Number(s)}|${d}`;
 
 const INV_STATUS = {
-  issued:    { label: 'Issued',          cls: 'ok' },
-  sent:      { label: 'Sent',            cls: 'ok' },
+  issued:    { label: 'Not sent',        cls: 'notsent' },  // saved, not sent to the store yet
+  sent:      { label: '✓ Sent',          cls: 'ok' },
   draft:     { label: 'Not issued',      cls: 'draft' },
   untracked: { label: 'Before tracking', cls: 'muted' },
 };
@@ -1151,7 +1152,9 @@ function filteredInvoiceRows() {
   return INV.rows.filter(x => terms.every(t => storeSearchText(x.store).includes(t))
     && (status === 'all' || (status === 'changed' ? x.changed
       : status === 'unpaid' ? x.payStatus === 'unpaid' || x.payStatus === 'part'
-      : status === 'paid' ? x.payStatus === 'paid' : x.status === status)));
+      : status === 'paid' ? x.payStatus === 'paid'
+      : status === 'sent' ? !!x.inv?.sent_at
+      : status === 'notsent' ? !x.inv?.sent_at && x.status !== 'untracked' : x.status === status)));
 }
 
 function renderInvoiceStart() {
@@ -1189,8 +1192,11 @@ function renderInvoiceList() {
   search.nextElementSibling.hidden = !search.value;
   const drafts = rows.filter(x => x.status === 'draft').length;
   const changed = rows.filter(x => x.changed).length;
+  const sent = rows.filter(x => x.inv?.sent_at).length;
+  const unsent = rows.filter(x => !x.inv?.sent_at && x.status !== 'untracked').length;
   document.getElementById('invSummary').textContent = rows.length
     ? `${rows.length} invoice${rows.length > 1 ? 's' : ''} · ${money(rows.reduce((t, x) => t + x.net, 0))}`
+      + (sent ? ` · ${sent} sent` : '') + (unsent ? ` · ${unsent} not sent` : '')
       + (drafts ? ` · ${drafts} not issued` : '') + (changed ? ` · ${changed} order${changed > 1 ? 's' : ''} changed` : '')
       + (isAdmin() ? ` · ${money(rows.reduce((t, x) => t + (x.payStatus ? x.balance : 0), 0))} unpaid` : '')
     : '';
@@ -1228,8 +1234,12 @@ function invoiceDetail(x) {
   if (x.live == null && !x.inv) notes.push('No order on this day any more.');
   if (!x.inv && x.unpriced) notes.push(`⚠️ ${x.unpriced} line${x.unpriced > 1 ? 's have' : ' has'} no price.`);
   if (!x.inv && x.status === 'draft') notes.push('Not issued yet: it follows the order until it\'s printed or saved.');
+  const sentAt = x.inv?.sent_at ? new Date(x.inv.sent_at) : null;
   return `<div class="inv-detail">
     ${notes.map(n => `<div class="inv-note">${n}</div>`).join('')}
+    ${x.status === 'untracked' ? '' : `<div class="inv-sent${sentAt ? ' yes' : ''}">${sentAt
+      ? `✓ Sent to the store ${dayLabel(isoDate(sentAt))}, ${sentAt.toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}`
+      : 'Not sent to the store yet'}</div>`}
     <div class="inv-lines">
       <div><span>Total</span><span>${money(x.total)}</span></div>
       ${x.credits.map(c => `<div class="inv-credit"><span>Credit${c.reason ? ': ' + safeText(c.reason) : ''}${c.forNo
@@ -1250,6 +1260,8 @@ function invoiceDetail(x) {
     <div class="inv-actions">
       ${x.live != null || x.inv ? `${sendButtons(x)}<button class="inv-btn" onclick="previewInvoice('${x.key}')">👁 Preview &amp; send</button>
         <button class="inv-btn" onclick="invoicePdf('${x.key}')">📄 Save PDF</button>` : ''}
+      ${isAdmin() && (x.payStatus === 'unpaid' || x.payStatus === 'part')
+        ? `<button class="inv-btn" onclick="markInvoicePaid('${x.key}')">✓ Mark paid</button>` : ''}
       ${isAdmin() && x.inv ? `<button class="inv-btn" onclick="unlockInvoice('${x.key}')">🔓 Unlock</button>` : ''}
     </div>
   </div>`;
@@ -1282,6 +1294,21 @@ async function addCredit(key) {
     const res = await dbCall(sb.from('invoice_credits').insert({ store_id: x.storeId, amount, reason, for_number: x.no }));
     if (!res.ok) return;
     showToast(`Credit of ${money(amount)} saved: it comes off ${x.store.name}'s next invoice ✓`);
+    await loadInvoicesPage();
+  } finally { INV.busy = false; }
+}
+
+// Admin: this invoice's balance paid today, by the store's usual method
+async function markInvoicePaid(key) {
+  const x = invRow(key);
+  if (!x || INV.busy || !(x.balance > 0.004)) return;
+  if (!confirm(`Mark ${x.no} (${x.store.name}) paid: ${money(x.balance)} today?`)) return;
+  INV.busy = true;
+  try {
+    const res = await dbCall(sb.from('customer_payments').insert({ store_id: x.storeId, paid_on: isoDate(new Date()), amount: cents(x.balance),
+      method: x.store.payment_mode === 'online' ? 'online' : 'cash', reference: '', invoice_date: x.date }));
+    if (!res.ok) return;
+    showToast(`${x.no} marked paid (${money(x.balance)}) ✓`);
     await loadInvoicesPage();
   } finally { INV.busy = false; }
 }
@@ -1572,20 +1599,25 @@ function renderCustomers() {
 }
 
 async function loadCustomerDetail(storeId) {
-  const [b, p] = await Promise.all([
+  const [b, p, inv] = await Promise.all([
     sb.rpc('invoice_balances', { p_from: null, p_to: null, p_store: storeId }),
     sb.from('customer_payments').select('*').eq('store_id', storeId),
+    sb.from('invoices').select('delivery_date,number,sent_at').eq('store_id', storeId),
   ]);
+  const invs = new Map((inv.data || []).map(i => [i.delivery_date, i]));
+  const unpaid = (b.data || []).filter(r => Number(r.balance) > 0.004);
+  const keep = CUST.detail?.storeId === storeId ? CUST.detail.ticked : new Set();  // ticks survive a refresh
   CUST.detail = {
-    storeId,
-    unpaid: (b.data || []).filter(r => Number(r.balance) > 0.004),
+    storeId, invs, unpaid, ticked: new Set(unpaid.map(r => r.number).filter(n => keep.has(n))),
     payments: (p.data || []).sort((x, y) => (x.paid_on < y.paid_on ? 1 : x.paid_on > y.paid_on ? -1 : y.id - x.id)),
   };
 }
 
 function customerDetail(x) {
-  const d = CUST.detail?.storeId === x.storeId ? CUST.detail : { unpaid: [], payments: [] };
+  const d = CUST.detail?.storeId === x.storeId ? CUST.detail : { unpaid: [], payments: [], invs: new Map(), ticked: new Set() };
   const mode = x.store.payment_mode === 'online' ? 'online' : 'cash';
+  const sentMark = r => !r.delivery_date ? '' : d.invs.get(r.delivery_date)?.sent_at
+    ? ' <span class="m sent">✓ sent</span>' : ' <span class="m">· not sent</span>';
   return `<div class="inv-detail">
     <div class="inv-lines">
       ${x.opening ? `<div><span>Opening balance</span><span>${money(x.opening)}</span></div>` : ''}
@@ -1595,9 +1627,12 @@ function customerDetail(x) {
       <div><span>Paid</span><span>−${money(x.paid)}</span></div>
       <div class="inv-net"><span>${x.owing < -0.004 ? 'In credit' : 'Owing'}</span><span>${money(Math.abs(x.owing))}</span></div>
     </div>
-    ${d.unpaid.length ? `<div class="inv-h">Unpaid</div><div class="inv-small">${d.unpaid.map(r => `<div>
-      <span>${safeText(r.number)}${r.delivery_date ? ` <span class="m">· ${dayLabel(r.delivery_date)}</span>` : ''}</span>
-      <span>${money(r.balance)}${Number(r.paid) > 0 ? ` <span class="m">of ${money(Number(r.total) - Number(r.credits))}</span>` : ''}</span></div>`).join('')}</div>` : ''}
+    ${d.unpaid.length ? `<div class="inv-h">Unpaid: tick the ones paid</div><div class="inv-small" id="custUnpaid">${d.unpaid.map((r, i) => `<div${d.ticked.has(r.number) ? ' class="ticked"' : ''}>
+      <label class="pay-tick"><input type="checkbox" data-i="${i}"${d.ticked.has(r.number) ? ' checked' : ''} onchange="tickUnpaid(${i}, this.checked)">
+      <span>${safeText(r.number)}${r.delivery_date ? ` <span class="m">· ${dayLabel(r.delivery_date)}</span>` : ''}${sentMark(r)}</span></label>
+      <span>${money(r.balance)}${Number(r.paid) > 0 ? ` <span class="m">of ${money(Number(r.total) - Number(r.credits))}</span>` : ''}</span></div>`).join('')}</div>
+      <button class="inv-btn tick-pay" id="tickPayBtn" onclick="markTickedPaid(${x.storeId})"${d.ticked.size ? '' : ' disabled'}>${tickPayLabel(d)}</button>
+      <div class="inv-hint">Paid on the date, by the method and with the reference set below.</div>` : ''}
     <div class="inv-h">Record a payment</div>
     <div class="inv-pay-form">
       <input type="number" inputmode="decimal" step="0.01" min="0" id="payAmount" placeholder="Amount $"
@@ -1608,7 +1643,8 @@ function customerDetail(x) {
       <button class="inv-btn" onclick="recordPayment(${x.storeId})">Record payment</button>
     </div>
     ${d.payments.length ? `<div class="inv-h">Payments</div><div class="inv-small">${d.payments.slice(0, 30).map(p => `<div>
-      <span>${dayLabel(p.paid_on)} <span class="m">· ${PAY_MODE_NAMES[p.method] || p.method}${p.reference ? ' · ' + safeText(p.reference) : ''}</span></span>
+      <span>${dayLabel(p.paid_on)} <span class="m">· ${PAY_MODE_NAMES[p.method] || p.method}${p.reference ? ' · ' + safeText(p.reference) : ''}${p.invoice_date
+        ? ` · for ${safeText(d.invs.get(p.invoice_date)?.number || invoiceNumber(p.invoice_date, x.storeId))}` : ''}</span></span>
       <span>${money(p.amount)} <button class="inv-x" onclick="deletePayment(${Number(p.id)})" aria-label="Delete payment">✕</button></span></div>`).join('')}</div>` : ''}
     <div class="inv-opening">Opening balance (owed on ${ACCOUNTS_START ? auDate(ACCOUNTS_START) : 'the start date'})
       <input type="number" inputmode="decimal" step="0.01" min="0" id="openingAmount" value="${x.opening ? x.opening.toFixed(2) : ''}" placeholder="$0.00">
@@ -1620,6 +1656,44 @@ function customerDetail(x) {
         title="${to ? safeText(ch === 'whatsapp' ? '+' + to : to) : `No ${ch === 'whatsapp' ? 'phone number' : 'email'} for this store`}">${c.icon} ${c.name}</button>`;
     }).join('')}<button class="inv-btn" onclick="sendStatements(${x.storeId})">📄 Preview / save</button></div>
   </div>`;
+}
+
+// Ticking unpaid invoices off as paid (one payment each, for that invoice)
+const tickedRows = d => d.unpaid.filter(r => d.ticked.has(r.number));
+function tickPayLabel(d) {
+  const rows = tickedRows(d);
+  return rows.length ? `✓ Mark ${rows.length} paid · ${money(rows.reduce((t, r) => t + Number(r.balance), 0))}` : '✓ Mark ticked invoices paid';
+}
+
+function tickUnpaid(i, on) {
+  const d = CUST.detail, r = d?.unpaid[i];
+  if (!r) return;
+  if (on) d.ticked.add(r.number); else d.ticked.delete(r.number);
+  document.querySelector(`#custUnpaid input[data-i="${i}"]`)?.closest('#custUnpaid > div')?.classList.toggle('ticked', on);
+  const btn = document.getElementById('tickPayBtn');
+  btn.textContent = tickPayLabel(d);
+  btn.disabled = !d.ticked.size;
+}
+
+async function markTickedPaid(storeId) {
+  const d = CUST.detail;
+  if (!d || d.storeId !== storeId || INV.busy) return;
+  const rows = tickedRows(d);
+  const paid_on = document.getElementById('payDate').value;
+  const method = document.getElementById('payMethod').value === 'online' ? 'online' : 'cash';
+  const reference = document.getElementById('payRef').value.trim();
+  if (!rows.length) { showToast('Tick the invoices that were paid'); return; }
+  if (!paid_on) { showToast('Enter the payment date'); return; }
+  INV.busy = true;
+  try {
+    const total = cents(rows.reduce((t, r) => t + Number(r.balance), 0));
+    const res = await dbCall(sb.from('customer_payments').insert(rows.map(r => ({
+      store_id: storeId, paid_on, method, reference, amount: cents(Number(r.balance)), invoice_date: r.delivery_date || null }))));
+    if (!res.ok) return;
+    d.ticked.clear();
+    showToast(`${rows.length === 1 ? rows[0].number : rows.length + ' invoices'} marked paid (${money(total)}) ✓`);
+    await loadCustomers();
+  } finally { INV.busy = false; }
 }
 
 async function toggleCustomer(storeId) {

@@ -593,6 +593,74 @@ window.runTests = async function () {
       await openInv();
     }
 
+    // ── Sent marks, and ticking invoices off as paid
+    {
+      await openInv();
+      const chip = s => text(document.querySelector(`#invList [data-key="${s}|${D}"] .inv-chip`));
+      const uns = INV.rows.find(x => x.inv && !x.inv.sent_at).storeId;
+      ok('list: ✓ Sent on sent invoices, Not sent on the rest; counted in the summary', chip(7) === '✓ Sent' && chip(uns) === 'Not sent'
+        && /\d+ sent · \d+ not sent/.test($('invSummary').textContent), [chip(7), chip(uns), $('invSummary').textContent]);
+      $('invStatus').value = 'sent'; renderInvoiceList();
+      const sentRows = filteredInvoiceRows();
+      $('invStatus').value = 'notsent'; renderInvoiceList();
+      const unsentRows = filteredInvoiceRows();
+      ok('filters: Sent to the store / Not sent yet', sentRows.length >= 1 && sentRows.every(x => x.inv?.sent_at)
+        && sentRows.some(x => x.storeId === 7) && unsentRows.length >= 1 && unsentRows.every(x => !x.inv?.sent_at)
+        && sentRows.length + unsentRows.length === INV.rows.filter(x => x.status !== 'untracked').length,
+        [sentRows.map(x => x.storeId), unsentRows.map(x => x.storeId), INV.rows.map(x => [x.storeId, x.status, !!x.inv?.sent_at])]);
+      $('invStatus').value = 'all'; renderInvoiceList();
+      INV.open = null; toggleInvoice(`7|${D}`);
+      const sentLine = text(document.querySelector('#invList .inv-detail .inv-sent'));
+      toggleInvoice(`${uns}|${D}`);
+      ok('detail: when it was sent, or not sent yet', /^✓ Sent to the store .+, \d/.test(sentLine)
+        && text(document.querySelector('#invList .inv-detail .inv-sent')) === 'Not sent to the store yet', sentLine);
+      // one invoice: ✓ Mark paid (its balance, today)
+      INV.open = null; toggleInvoice(`4|${D}`);
+      const x4 = invRow(`4|${D}`);
+      const due4 = x4.balance;
+      const payBtn = [...document.querySelectorAll('#invList .inv-detail .inv-actions button')].find(b => /Mark paid/.test(text(b)));
+      ok('detail: ✓ Mark paid on an unpaid invoice', !!payBtn && x4.payStatus === 'unpaid');
+      await markInvoicePaid(`4|${D}`);
+      const pay4 = M.db.customer_payments.at(-1);
+      ok('Mark paid: a payment for that invoice; it shows Paid', pay4.store_id === 4 && pay4.invoice_date === D && pay4.amount === due4
+        && pay4.method === (dbStore(4).payment_mode === 'online' ? 'online' : 'cash') && invRow(`4|${D}`).payStatus === 'paid'
+        && /marked paid/.test(toast()), [pay4, toast()]);
+      // Customers: store 5 owes an opening balance (older) and its invoice from tomorrow
+      const D1 = addDays(D, 1), no5 = M.db.invoices.find(i => i.store_id === 5 && i.delivery_date === D1).number;
+      setInvoiceView('customers');
+      await loadCustomers();
+      CUST.open = null;
+      await toggleCustomer(5);
+      $('openingAmount').value = '12'; await saveOpening(5);
+      const ticks = () => [...document.querySelectorAll('#custUnpaid input[type=checkbox]')];
+      const rowText = () => [...document.querySelectorAll('#custUnpaid > div')].map(text);
+      ok('Customers: every unpaid one has a tick box, with sent marks', ticks().length === 2 && rowText()[0].startsWith('Opening balance')
+        && rowText()[1].includes(no5) && /not sent/.test(rowText()[1]) && $('tickPayBtn').disabled, rowText());
+      const i5 = ticks().findIndex(t => t.closest('div').textContent.includes(no5));
+      ticks()[i5].checked = true; ticks()[i5].dispatchEvent(new Event('change'));
+      const owe5 = CUST.detail.unpaid[i5].balance;
+      ok('ticking: the button shows how many and how much', !$('tickPayBtn').disabled
+        && text($('tickPayBtn')) === `✓ Mark 1 paid · ${money(owe5)}` && ticks()[i5].closest('div').classList.contains('ticked'), text($('tickPayBtn')));
+      $('payDate').value = addDays(D, -1); $('payMethod').value = 'online'; $('payRef').value = 'Bank 42';
+      await markTickedPaid(5);
+      const pay5 = M.db.customer_payments.at(-1);
+      ok('marked paid: that invoice is paid, the older opening balance is still owed', pay5.invoice_date === D1 && pay5.amount === owe5
+        && pay5.paid_on === addDays(D, -1) && pay5.method === 'online' && pay5.reference === 'Bank 42'
+        && CUST.detail.unpaid.length === 1 && CUST.detail.unpaid[0].number === 'Opening balance' && CUST.rows.find(r => r.storeId === 5).owing === 12
+        && new RegExp(`${no5} marked paid`).test(toast()), [pay5, CUST.detail.unpaid, toast()]);
+      ok('payments list says which invoice it was for', text(document.querySelector('#custList .inv-detail')).includes(`Bank 42 · for ${no5}`));
+      ticks()[0].checked = true; ticks()[0].dispatchEvent(new Event('change'));
+      await markTickedPaid(5);
+      ok('the opening balance can be ticked too', CUST.rows.find(r => r.storeId === 5).owing === 0 && M.db.customer_payments.at(-1).invoice_date === null
+        && !document.getElementById('custUnpaid'));
+      // tidy up
+      M.db.customer_payments.splice(M.db.customer_payments.indexOf(pay4), 1);
+      for (const p of M.db.customer_payments.filter(p => p.store_id === 5)) M.db.customer_payments.splice(M.db.customer_payments.indexOf(p), 1);
+      $('openingAmount').value = ''; await saveOpening(5);
+      setInvoiceView('invoices');
+      await openInv();
+    }
+
     // ── routes still work
     showPage('stores');
     openEditStore(4); pickFormRoute(2); await saveStore();

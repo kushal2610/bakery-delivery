@@ -649,8 +649,11 @@
   .inv-chip.draft { background: #FFF3D6; color: #8a6510; }
   .inv-chip.muted { background: var(--cream); color: var(--muted); }
   .inv-chip.bad { background: var(--red-bg); color: var(--red); }
+  .inv-chip.notsent { background: #E6EEF8; color: #35567f; }
   .inv-detail { padding: 0 14px 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
   .inv-note { margin-top: 10px; font-size: 13px; color: #7a5b12; }
+  .inv-sent { margin-top: 8px; font-size: 13px; font-weight: 600; color: #35567f; }
+  .inv-sent.yes { color: var(--green); }
   .inv-lines { margin-top: 10px; font-size: 14px; }
   .inv-lines > div { display: flex; justify-content: space-between; align-items: center; padding: 3px 0; }
   .inv-credit { color: var(--green); }
@@ -675,6 +678,13 @@
   .inv-lines .m { color: var(--muted); font-size: 12px; }
   .inv-small > div { display: flex; justify-content: space-between; align-items: center; padding: 3px 0; gap: 8px; }
   .inv-small .m { color: var(--muted); }
+  .inv-small .m.sent { color: var(--green); font-weight: 700; }
+  .pay-tick { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .pay-tick input { width: 20px; height: 20px; accent-color: var(--brown); flex-shrink: 0; }
+  .inv-small > div.ticked { background: var(--green-bg); border-radius: 8px; }
+  .tick-pay { width: 100%; margin-top: 6px; }
+  .tick-pay:disabled { opacity: 0.45; }
+  .tick-pay:not(:disabled) { background: var(--green); border-color: var(--green); color: #fff; }
   .inv-owes { color: var(--red); }
   .inv-check { display: flex; gap: 8px; align-items: center; padding: 0 16px 8px; font-size: 13px; color: var(--muted); }
   .share-sheet { position: fixed; inset: 0; z-index: 300; background: rgba(0,0,0,0.45); display: flex; align-items: flex-end; justify-content: center; }

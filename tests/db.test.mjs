@@ -337,6 +337,21 @@ for (const who of ['baker', 'driver']) {
   ok(`${who} cannot record a payment`, !!(await as(db, who, addPay, [8, today, 5, 'cash', ''])).error);
 }
 
+// Ticking off an invoice as paid: that payment pays that invoice, not the oldest
+const addMarked = `insert into public.customer_payments (store_id, paid_on, amount, method, invoice_date) values ($1, $2, $3, 'cash', $4) returning id::int`;
+await as(db, 'admin', `update public.customer_payments set amount = 20 where id = $1`, [p1.rows[0].id]);
+ok('before: $20 paid off the opening balance only', JSON.stringify((await bal('admin')).map(r => [r.p, r.b])) === JSON.stringify([[20, 30], [0, 30]]), await bal('admin'));
+const m1 = await as(db, 'admin', addMarked, [8, today, 30, today]);
+ok('a payment ticked off against an invoice pays that invoice, not the older opening balance', !m1.error
+  && JSON.stringify((await bal('admin')).map(r => [r.p, r.b])) === JSON.stringify([[20, 30], [30, 0]]), [m1.error, await bal('admin')]);
+await as(db, 'admin', `update public.customer_payments set amount = 40 where id = $1`, [m1.rows[0].id]);
+ok('anything over that invoice\'s balance pays off the oldest', JSON.stringify((await bal('admin')).map(r => [r.p, r.b])) === JSON.stringify([[30, 20], [30, 0]])
+  && (await acct('admin')).w === 20, await bal('admin'));
+await as(db, 'admin', `update public.customer_payments set invoice_date = $2 where id = $1`, [m1.rows[0].id, addDaysIso(today, -30)]);
+ok('marked for a day with no invoice: pays the oldest', JSON.stringify((await bal('admin')).map(r => [r.p, r.b])) === JSON.stringify([[50, 0], [10, 20]]), await bal('admin'));
+await as(db, 'admin', `delete from public.customer_payments where id = $1`, [m1.rows[0].id]);
+await as(db, 'admin', `update public.customer_payments set amount = 80 where id = $1`, [p1.rows[0].id]);
+
 // Sent
 ok('driver cannot mark invoices sent', !!(await as(db, 'driver', 'select public.mark_invoices_sent($1)', [[i8.id]])).error);
 ok('baker marks an invoice sent', !(await as(db, 'baker', 'select public.mark_invoices_sent($1)', [[i8.id]])).error

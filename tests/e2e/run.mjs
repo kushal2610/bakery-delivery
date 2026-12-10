@@ -183,6 +183,21 @@ await evaluate(`(async () => {
 })()`);
 await shot('customers-admin.png');
 await evaluate(`(async () => {
+  __mock.db.opening_balances.push({ store_id: 4, amount: 40 });
+  await loadCustomers();
+  tickUnpaid(1, true); document.querySelector('#custUnpaid input[data-i="1"]').checked = true;
+  document.getElementById('custUnpaid').scrollIntoView({ block: 'start' }); window.scrollBy(0, -230);
+  await new Promise(r => setTimeout(r, 200));
+})()`);
+await shot('customers-ticks.png');
+await evaluate(`(async () => {
+  __mock.db.opening_balances.length = 0; CUST.detail.ticked.clear(); await loadCustomers();
+  setInvoiceView('invoices'); window.scrollTo(0, 0); await loadInvoicesPage();
+  INV.open = '4|' + currentDate; renderInvoiceList();
+  await new Promise(r => setTimeout(r, 200));
+})()`);
+await shot('invoices-sent.png');
+await evaluate(`(async () => {
   setInvoiceView('invoices'); window.scrollTo(0, 0); await loadInvoicesPage();
   await previewInvoice('7|' + currentDate);
   const t = Date.now(); while (!document.querySelector('#pdfPages canvas') && Date.now() - t < 20000) await new Promise(r => setTimeout(r, 100));

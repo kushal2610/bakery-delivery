@@ -163,6 +163,11 @@ date and page numbers.
   store's next unprinted invoice in the list, and in Customers). A credit
   can't be more than the invoice it's for. Only the admin can remove one.
   Unlocking an invoice keeps the credits that came off it.
+- **Sent to the store?** Each invoice shows **✓ Sent** once it has gone to the
+  store (💬 WhatsApp, ✉️ Email or Send from the preview), or **Not sent**.
+  The top line counts them (e.g. "3 sent · 1 not sent"), the status filter
+  has **Sent to the store** / **Not sent yet**, and an opened invoice says
+  when it was sent. Customers → Unpaid shows ✓ sent / not sent too.
 - **Find invoices** by date range (This week / Last week / This month or any
   dates), store name and status. **Preview** / **Save PDF** / **Print** make
   one PDF of the whole list as shown (oldest day first, each day in delivery
@@ -185,11 +190,19 @@ date and page numbers.
 - Open a store to **record a payment** (amount, date, cash/online,
   reference). The amount starts filled in with what's owing. Delete a payment
   with ✕ if it was entered by mistake.
-- **Payments aren't tied to an invoice.** Each store's payments pay off its
-  opening balance first, then its oldest invoices. Editing or deleting a
-  payment just recalculates. An invoice shows **Paid**, **Part paid** or
-  **Unpaid** in the Invoices list (filter by Unpaid / Paid). A store that paid
-  more than it owes shows **In credit**.
+- **Tick off paid invoices.** In a store's **Unpaid** list, tick the
+  invoices it paid (e.g. 16 and 18 November) and tap **✓ Mark 2 paid**. Each
+  gets its own payment for its balance, using the date, cash/online and
+  reference in the **Record a payment** form below the list. The payments
+  list shows which invoice each one was for. In the Invoices list, an unpaid
+  invoice also has **✓ Mark paid** (its balance, today, the store's usual
+  method).
+- **Payments without a tick** (typed in **Record a payment**) pay off the
+  opening balance first, then the oldest invoices. So does anything paid over
+  a ticked invoice's balance. Editing or deleting a payment just
+  recalculates. An invoice shows **Paid**, **Part paid** or **Unpaid** in the
+  Invoices list (filter by Unpaid / Paid). A store that paid more than it owes
+  shows **In credit**.
 - **Opening balance:** what a store still owed you in MYOB on the start date.
   Type it once per store; 0 removes it.
 - Only saved (issued) invoices count towards balances, so print or save each

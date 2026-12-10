@@ -107,7 +107,7 @@
     if (existing) { Object.assign(existing, v); emit(t, existing); if (t === 'prices') afterPriceChange(existing.product_id); return existing; }
     const defaults = t === 'stores' ? { archived: false, route: 1, contact_name: '', phone: '', email: '', abn: '' } : t === 'products' ? { archived: false }
       : t === 'invoice_credits' ? { reason: '', for_number: '', delivery_date: null, given_on: today(), created_at: new Date().toISOString(), updated_by: session?.user.id }
-      : t === 'customer_payments' ? { method: 'cash', reference: '', updated_by: session?.user.id } : {};
+      : t === 'customer_payments' ? { method: 'cash', reference: '', invoice_date: null, updated_by: session?.user.id } : {};
     const row = { ...defaults, ...v };
     if (nextId[t] && row.id == null) row.id = nextId[t]++;
     db[t].push(row); emit(t, row); afterInsert(t, row);
@@ -199,13 +199,17 @@
         credits: c, net: Math.max(cents(i.total - c), 0), ord: 1 });
     });
     items.sort((a, b) => a.store_id - b.store_id || a.ord - b.ord || String(a.delivery_date).localeCompare(String(b.delivery_date)) || a.invoice_id - b.invoice_id);
+    // payments ticked off against an invoice pay it; the rest pays the oldest first
+    items.forEach(r => { r.direct = r.invoice_id == null ? 0 : Math.min(cents(db.customer_payments
+      .filter(p => p.store_id === r.store_id && p.invoice_date === r.delivery_date).reduce((t, p) => t + Number(p.amount), 0)), r.net); });
     const before = {};
     return items.map(r => {
-      const pay = db.customer_payments.filter(p => p.store_id === r.store_id).reduce((t, p) => t + Number(p.amount), 0);
+      const pool = db.customer_payments.filter(p => p.store_id === r.store_id).reduce((t, p) => t + Number(p.amount), 0)
+        - items.filter(x => x.store_id === r.store_id).reduce((t, x) => t + x.direct, 0);
       const b = before[r.store_id] || 0;
-      before[r.store_id] = b + r.net;
-      const paid = cents(Math.min(Math.max(pay - b, 0), r.net));
-      const { net, ord, ...out } = r;
+      before[r.store_id] = b + r.net - r.direct;
+      const paid = cents(r.direct + Math.min(Math.max(pool - b, 0), r.net - r.direct));
+      const { net, ord, direct, ...out } = r;
       return { ...out, paid, balance: cents(r.net - paid) };
     });
   }
