@@ -202,7 +202,21 @@ await evaluate(`(async () => {
   await new Promise(r => setTimeout(r, 300));
 })()`);
 await shot('send-email.png');
-await evaluate(`closeSendSheet()`);
+await evaluate(`(async () => {
+  closeSendSheet(); await new Promise(r => setTimeout(r, 300));
+})()`);
+await shot('invoices-fab.png');
+await evaluate(`(async () => {
+  openNewInvoice();
+  document.getElementById('niStore').value = '9';
+  document.getElementById('niDate').value = addDays(currentDate, 3);
+  await loadNewInvoice();
+  niChange(PRODUCTS[0].id, 1); niChange(PRODUCTS[0].id, 1); niSet(PRODUCTS[2].id, 5);
+  document.getElementById('ni-' + PRODUCTS[2].id).value = 5;
+  await new Promise(r => setTimeout(r, 300));
+})()`);
+await shot('new-invoice.png');
+await evaluate(`closeNewInvoice()`);
 // The invoices PDF exactly as the app makes it
 const pdfB64 = await evaluate(`(async () => {
   closeStoreModal(); window.confirm = () => true;

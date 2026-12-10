@@ -1369,6 +1369,155 @@ function clearInvoiceSearch() {
   input.focus();
 }
 
+// ── NEW INVOICE ON THE GO (admin) ────────────────────────────────────────────
+// ＋ on the Invoices tab: choose a store, a date and quantities. Saves that
+// store's order for the day (an existing order is shown and changed), then
+// saves its invoice, ready to send. A saved (locked) invoice isn't changed.
+const NEWINV = { seq: 0, qty: {}, price: {}, existing: new Set(), locked: null, busy: false };
+
+function openNewInvoice() {
+  if (!isAdmin()) return;
+  const sel = document.getElementById('niStore');
+  const keep = sel.value;
+  sel.innerHTML = '<option value="">Choose a store…</option>' + [...sortedStores()]
+    .sort((a, b) => routeOf(a) - routeOf(b) || bySeq(a, b))
+    .map(s => `<option value="${s.id}">${safeText(s.name)}${s.area ? ` · ${safeText(s.area)}` : ''}</option>`).join('');
+  sel.value = [...sel.options].some(o => o.value === keep) ? keep : '';
+  document.getElementById('niDate').value ||= isoDate(new Date());
+  document.getElementById('newInvSheet').hidden = false;
+  loadNewInvoice();
+}
+
+function closeNewInvoice() {
+  NEWINV.seq++;
+  document.getElementById('newInvSheet').hidden = true;
+}
+
+// The chosen store's order, prices and invoice on the chosen date
+async function loadNewInvoice() {
+  const storeId = Number(document.getElementById('niStore').value), date = document.getElementById('niDate').value;
+  const seq = ++NEWINV.seq;
+  Object.assign(NEWINV, { qty: {}, price: {}, existing: new Set(), locked: null });
+  if (storeId && date) {
+    const [oi, lp, inv] = await Promise.all([
+      sb.from('order_items').select('product_id,qty').eq('delivery_date', date).eq('store_id', storeId),
+      sb.from('order_item_prices').select('product_id,unit_price').eq('delivery_date', date).eq('store_id', storeId),
+      sb.from('invoices').select('id,number').eq('delivery_date', date).eq('store_id', storeId),
+      loadAccountsStart(),
+    ]);
+    if (seq !== NEWINV.seq) return;
+    (oi.data || []).forEach(r => { NEWINV.existing.add(Number(r.product_id)); NEWINV.qty[r.product_id] = sanitizeQty(r.qty); });
+    (lp.data || []).forEach(r => { NEWINV.price[r.product_id] = r.unit_price == null ? null : Number(r.unit_price); });
+    NEWINV.locked = inv.error ? null : inv.data?.[0] || null;
+  }
+  renderNewInvoice();
+}
+
+// Price per unit: the one saved with the order line, else the store's price now
+const niPrice = (storeId, pid) => (pid in NEWINV.price ? NEWINV.price[pid] : effectivePrice(storeId, pid));
+
+function renderNewInvoice() {
+  const storeId = Number(document.getElementById('niStore').value);
+  const note = document.getElementById('niNote');
+  const notes = [];
+  if (NEWINV.locked) notes.push(`Invoice ${NEWINV.locked.number} for this store and day is already saved, so it can't change here. `
+    + 'Give a credit on it, or unlock it in the list first.');
+  else if (NEWINV.existing.size) notes.push('This store already has an order on this day: its quantities are shown, and saving changes that order.');
+  note.textContent = notes.join(' ');
+  note.hidden = !notes.length;
+  const off = !storeId || !!NEWINV.locked;
+  document.getElementById('niProducts').innerHTML = !storeId ? '' : PRODUCTS.map(p => {
+    const price = niPrice(storeId, p.id), q = NEWINV.qty[p.id] || 0;
+    return `<div class="ni-row"><span class="ni-name">${safeText(p.icon)} ${safeText(p.name)}<small>${price == null ? '⚠️ no price' : money(price) + ' each'}</small></span>
+      <div class="qty-control">
+        <button class="qty-btn" onclick="niChange('${safeText(p.id)}', -1)"${off ? ' disabled' : ''} aria-label="Less ${safeText(p.name)}">−</button>
+        <input class="qty-input" type="number" inputmode="numeric" min="0" id="ni-${safeText(p.id)}" value="${q || ''}" placeholder="0"
+          oninput="niSet('${safeText(p.id)}', this.value)"${off ? ' disabled' : ''} aria-label="${safeText(p.name)} quantity">
+        <button class="qty-btn" onclick="niChange('${safeText(p.id)}', 1)"${off ? ' disabled' : ''} aria-label="More ${safeText(p.name)}">+</button>
+      </div></div>`;
+  }).join('');
+  renderNewInvoiceSums();
+}
+
+function niChange(pid, delta) {
+  niSet(pid, (NEWINV.qty[pid] || 0) + delta);
+  const input = document.getElementById(`ni-${pid}`);
+  if (input) input.value = NEWINV.qty[pid] || '';
+}
+
+function niSet(pid, v) {
+  NEWINV.qty[pid] = Math.min(sanitizeQty(v), 100000);
+  renderNewInvoiceSums();
+}
+
+// Sub-total, charges and total as the invoice will have them
+function newInvoiceTotals() {
+  const storeId = Number(document.getElementById('niStore').value);
+  const lines = PRODUCTS.filter(p => NEWINV.qty[p.id] > 0)
+    .map(p => ({ p, qty: NEWINV.qty[p.id], price: niPrice(storeId, p.id) }));
+  const subtotal = cents(lines.reduce((t, l) => t + l.qty * (l.price || 0), 0));
+  const charges = lines.length ? chargesFor(subtotal) : [];
+  return { lines, subtotal, charges, total: cents(charges.reduce((t, c) => t + c.amount, subtotal)) };
+}
+
+function renderNewInvoiceSums() {
+  const { lines, subtotal, charges, total } = newInvoiceTotals();
+  const unpriced = lines.filter(l => l.price == null).length;
+  document.getElementById('niSums').innerHTML = lines.length ? `<div><span>Sub-total</span><span>${money(subtotal)}</span></div>
+    ${charges.map(c => `<div><span>${safeText(c.label)}</span><span>${money(c.amount)}</span></div>`).join('')}
+    <div class="ni-total"><span>Total</span><span>${money(total)}</span></div>
+    ${unpriced ? `<div><span>⚠️ ${unpriced} product${unpriced > 1 ? 's have' : ' has'} no price (counted as $0)</span></div>` : ''}` : '';
+  document.getElementById('niCreate').disabled = !lines.length || !!NEWINV.locked || NEWINV.busy;
+}
+
+async function createInvoice() {
+  const storeId = Number(document.getElementById('niStore').value), date = document.getElementById('niDate').value;
+  const store = storeById(storeId);
+  if (!storeId) { showToast('Choose a store'); return; }
+  if (!date) { showToast('Choose the delivery date'); return; }
+  if (NEWINV.locked || NEWINV.busy) return;
+  const { lines } = newInvoiceTotals();
+  if (!lines.length) { showToast('Add at least one product'); return; }
+  if (!unpricedConfirm(lines.filter(l => l.price == null).length)) return;
+  NEWINV.busy = true;
+  renderNewInvoiceSums();
+  try {
+    // The order: every product with a quantity, and 0 for lines taken off
+    const rows = PRODUCTS.filter(p => NEWINV.qty[p.id] > 0 || NEWINV.existing.has(Number(p.id)))
+      .map(p => ({ delivery_date: date, store_id: storeId, product_id: Number(p.id), qty: NEWINV.qty[p.id] || 0 }));
+    const saved = await dbCall(sb.from('order_items').upsert(rows));
+    if (!saved.ok) return;
+    if (date === currentDate) await reloadDay();
+    // The invoice: saved now if tracking has started on that date
+    await loadAccountsStart();
+    const recs = await invoiceRecs([{ storeId, date }], true);
+    const rec = recs[0];
+    closeNewInvoice();
+    if (rec?.invoiceId) {
+      const biz = await loadBusiness();
+      if (biz) archiveInvoices(recs, biz);  // its PDF for Google Drive
+    }
+    showToast(rec?.invoiceId ? `Invoice ${rec.no} created for ${store.name} ✓ Send it with 💬 or ✉️`
+      : `Order saved for ${store.name} ✓ (invoices before ${ACCOUNTS_START ? auDate(ACCOUNTS_START) : 'the tracking start'} aren't saved)`);
+    // Show it in the list, opened
+    if (!(INV.from <= date && date <= INV.to)) {
+      document.getElementById('invFrom').value = date;
+      document.getElementById('invTo').value = date;
+    }
+    document.getElementById('invoices-search').value = '';
+    document.getElementById('invStatus').value = 'all';
+    INV.open = invKey(storeId, date);
+    await loadInvoicesPage();
+    document.querySelector(`#invList [data-key="${INV.open}"]`)?.scrollIntoView({ block: 'center' });
+    NEWINV.qty = {};
+  } catch (error) {
+    showToast('⚠️ ' + friendlyError(error));
+  } finally {
+    NEWINV.busy = false;
+    renderNewInvoiceSums();
+  }
+}
+
 // ── CUSTOMERS (admin): balances, payments, opening balances ─────────────────
 const CUST = { rows: [], open: null, detail: null, seq: 0 };
 

@@ -167,6 +167,15 @@ date and page numbers.
   dates), store name and status. **Preview** / **Save PDF** / **Print** make
   one PDF of the whole list as shown (oldest day first, each day in delivery
   order); the buttons on one invoice do just that invoice.
+- **＋ New invoice on the go** (admin): the round **＋** button at the bottom
+  right of the Invoices tab. Choose the store, the delivery date (today to
+  start with) and the quantities, then **Create invoice**. It saves that
+  store's order for the day (an order that's already there is shown and
+  changed; a product set to 0 comes off it) and then saves the invoice, which
+  opens in the list ready for 💬 / ✉️. Prices are the store's own prices, or
+  the ones already saved with the order. If the invoice for that store and day
+  is already saved, the form says so: give a credit, or unlock it first.
+  Before the tracking start date only the order is saved.
 
 ### Payments and balances (admin)
 

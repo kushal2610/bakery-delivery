@@ -539,6 +539,60 @@ window.runTests = async function () {
       $('invTemplates').open = false;
     }
 
+    // ── ＋ New invoice on the go (admin)
+    {
+      await openInv();
+      const fab = $('newInvBtn');
+      ok('＋ button on the Invoices tab for the admin', !fab.hidden && getComputedStyle(fab).position === 'fixed'
+        && getComputedStyle(fab).display !== 'none');
+      const D1 = addDays(D, 1), D2 = addDays(D, 2);
+      const p0 = PRODUCTS[0].id, p1 = PRODUCTS[1].id;
+      const pick = async (store, date) => { $('niStore').value = String(store); $('niDate').value = date; await loadNewInvoice(); };
+      openNewInvoice();
+      await until(() => !$('newInvSheet').hidden);
+      ok('form: stores listed, date set, nothing chosen yet', $('niStore').options.length === sortedStores().length + 1
+        && !!$('niDate').value && $('niCreate').disabled && !$('niProducts').children.length);
+      // a day that already has a saved invoice can't change here
+      await pick(7, D);
+      ok('a saved invoice: says so, nothing can change', !$('niNote').hidden && new RegExp(`Invoice ${yymmdd}-007 .* already saved`).test($('niNote').textContent)
+        && $('niCreate').disabled && $(`ni-${p0}`).disabled, $('niNote').textContent);
+      // a new order and invoice for tomorrow
+      await pick(5, D1);
+      ok('a new day: every product, empty, no note', $('niNote').hidden && $('niProducts').querySelectorAll('.ni-row').length === PRODUCTS.length
+        && $(`ni-${p0}`).value === '' && $('niCreate').disabled);
+      niChange(p0, 1); niChange(p0, 1); niChange(p0, -1); niChange(p0, 1);
+      niSet(p1, '3'); $(`ni-${p1}`).value = '3';
+      const price0 = effectivePrice(5, p0), price1 = effectivePrice(5, p1);
+      ok('quantities: + / − and typing; total shown', $(`ni-${p0}`).value === '2' && !$('niCreate').disabled
+        && text($('niSums').querySelector('.ni-total')) === `Total${money(cents(2 * price0 + 3 * price1))}`, text($('niSums')));
+      await createInvoice();
+      const inv5 = M.db.invoices.find(i => i.store_id === 5 && i.delivery_date === D1);
+      const no5 = `${D1.slice(2).replaceAll('-', '')}-005`;
+      ok('Create: saves the order and the invoice', dbQty(D1, 5, Number(p0)) === 2 && dbQty(D1, 5, Number(p1)) === 3
+        && !!inv5 && inv5.number === no5 && Number(inv5.total) === cents(2 * price0 + 3 * price1), [inv5, M.db.order_items.filter(r => r.delivery_date === D1)]);
+      ok('Create: sheet closes, the list jumps to that day with the invoice open', $('newInvSheet').hidden && INV.from === D1 && INV.to === D1
+        && INV.open === `5|${D1}` && !!document.querySelector(`#invList .inv-item.open[data-key="5|${D1}"]`)
+        && new RegExp(`Invoice ${no5} created`).test(toast()), [toast(), INV.open]);
+      // an order already there: its quantities shown, and changed by saving
+      await sb.from('order_items').upsert([{ delivery_date: D2, store_id: 6, product_id: Number(p0), qty: 4 }]);
+      openNewInvoice();
+      await pick(6, D2);
+      ok('an existing order: its quantities are shown with a note', $(`ni-${p0}`).value === '4' && /already has an order/.test($('niNote').textContent)
+        && !$('niCreate').disabled);
+      niSet(p0, 0); niSet(p1, 1);
+      await createInvoice();
+      ok('saving changes that order (a removed line goes to 0)', dbQty(D2, 6, Number(p0)) === 0 && dbQty(D2, 6, Number(p1)) === 1
+        && !!M.db.invoices.find(i => i.store_id === 6 && i.delivery_date === D2));
+      openNewInvoice();
+      await pick(5, D2);
+      niSet(p0, 0);
+      await createInvoice();
+      ok('nothing to invoice: Create stays off', $('niCreate').disabled && !$('newInvSheet').hidden);
+      closeNewInvoice();
+      ok('Cancel closes the form', $('newInvSheet').hidden);
+      await openInv();
+    }
+
     // ── routes still work
     showPage('stores');
     openEditStore(4); pickFormRoute(2); await saveStore();
@@ -576,6 +630,7 @@ window.runTests = async function () {
     await addCredit(`7|${D}`);
     ok('baker gives a credit', M.db.invoice_credits.length === 2 && M.db.invoice_credits[1].updated_by === 'u-baker');
     ok('baker: no template editor', $('invTemplates').hidden);
+    ok('baker: no ＋ new invoice button', $('newInvBtn').hidden && getComputedStyle($('newInvBtn')).display === 'none');
     M.db.invoice_links.length = 0;
     await sendInvoice(`3|${D}`, 'whatsapp');
     ok('baker sends by WhatsApp (PDF and link made by the baker)', !$('sendSheet').hidden && Object.values(M.files).at(-1).by === 'u-baker'
@@ -592,7 +647,7 @@ window.runTests = async function () {
     await printInvoices();
     await ARCHIVE.done;
     ok('driver: printed invoices stored for Google Drive (one PDF each)', M.db.invoices.length > 0
-      && M.db.invoices.every(i => M.db.invoice_links.filter(l => l.invoice_id === i.id).length === 1)
+      && M.db.invoices.filter(i => i.delivery_date === D).every(i => M.db.invoice_links.filter(l => l.invoice_id === i.id).length === 1)
       && Object.values(M.files).at(-1).by === 'u-driver' && !/not stored/.test(toast()), [M.db.invoices.length, M.db.invoice_links.length, toast()]);
     const d7 = await invData(7);
     ok('driver prints invoices with store prices', pdfPages() === 4 && d7.rows[0].price === 2.5 && d7.rows[0].qty === 2 && pdfHas('$2.50'), [pdfPages(), d7.rows]);

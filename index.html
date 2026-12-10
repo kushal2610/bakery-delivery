@@ -697,6 +697,25 @@
   .pdf-actions .route-btn { min-width: 28%; }
   .pdf-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: var(--warm-white); }
   .inv-empty { padding: 30px 0; text-align: center; color: var(--muted); font-size: 14px; }
+  /* New invoice on the go (admin): ＋ button and its form */
+  .inv-fab { position: fixed; right: 18px; bottom: calc(22px + env(safe-area-inset-bottom)); z-index: 150;
+    width: 58px; height: 58px; border-radius: 50%; border: none; background: var(--brown); color: #fff;
+    font-size: 32px; line-height: 1; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,0.3); }
+  .inv-fab[hidden] { display: none; }
+  .inv-fab:active { transform: scale(0.95); }
+  #invList { padding-bottom: 90px; }
+  .ni-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+  .ni-field select, .ni-field input { width: 100%; padding: 10px 12px; border: 1.5px solid var(--border); border-radius: 10px;
+    font-family: 'DM Sans', sans-serif; font-size: 16px; color: var(--brown); background: #fff; }
+  .ni-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+  .ni-name { font-size: 14px; font-weight: 600; color: var(--brown); min-width: 0; }
+  .ni-name small { display: block; font-size: 12px; font-weight: 500; color: var(--muted); }
+  .ni-sums > div { display: flex; justify-content: space-between; font-size: 14px; color: var(--muted); padding: 2px 0; }
+  .ni-sums .ni-total { font-size: 16px; font-weight: 700; color: var(--brown); }
+  .ni-note { padding: 8px 10px; border-radius: 10px; background: #FFF8E6; color: #7a5b12; font-size: 13px; }
+  .ni-note[hidden] { display: none; }
+  .ni-actions { display: flex; gap: 8px; }
+
   /* Send to the store (WhatsApp / email) and the admin's message templates */
   .send-input { width: 100%; padding: 10px 12px; border: 1.5px solid var(--border); border-radius: 10px; resize: vertical;
     font-family: 'DM Sans', sans-serif; font-size: 15px; line-height: 1.4; color: var(--brown); background: #fff; }
@@ -827,6 +846,22 @@
     <div class="share-title" id="shareTitle"></div>
     <div id="shareList"></div>
     <button class="route-btn btn-dark" onclick="closeShareSheet()">Close</button>
+  </div>
+</div>
+
+<!-- NEW INVOICE ON THE GO (admin): store, date, products -> order + saved invoice -->
+<div class="share-sheet" id="newInvSheet" hidden onclick="if (event.target === this) closeNewInvoice()">
+  <div class="share-box">
+    <div class="share-title">＋ New invoice</div>
+    <label class="ni-field">Store <select id="niStore" onchange="loadNewInvoice()"></select></label>
+    <label class="ni-field">Delivery date <input type="date" id="niDate" onchange="loadNewInvoice()"></label>
+    <div class="ni-note" id="niNote" hidden></div>
+    <div id="niProducts"></div>
+    <div class="ni-sums" id="niSums"></div>
+    <div class="ni-actions">
+      <button class="route-btn" onclick="closeNewInvoice()">Cancel</button>
+      <button class="route-btn btn-dark" id="niCreate" onclick="createInvoice()">Create invoice</button>
+    </div>
   </div>
 </div>
 
@@ -978,6 +1013,7 @@
     </div>
     <div class="inv-summary" id="invSummary"></div>
     <div class="inv-list" id="invList"></div>
+    <button class="inv-fab" id="newInvBtn" data-roles="admin" onclick="openNewInvoice()" aria-label="New invoice" title="New invoice">＋</button>
   </div>
   <div id="custView" hidden>
     <div class="route-actions">
