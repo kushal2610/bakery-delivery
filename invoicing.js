@@ -386,16 +386,24 @@ function canShareFiles() {
   catch (_) { return false; }
 }
 
-// items: [{ label, doc, filename, title, onSent }]
+// items: [{ label, doc, filename, title, onSent, st }] (st: a statement, which
+// can also go straight to the store by WhatsApp / email)
 function offerPdfs(title, items) {
   if (!items.length) { showToast('Nothing to send'); return; }
   SHARE.items = items;
   document.getElementById('shareTitle').textContent = title;
   document.getElementById('shareList').innerHTML = items.map((it, i) => `<div class="share-row">
     <span>${safeText(it.label)}</span>
-    <span class="share-btns"><button class="inv-btn" onclick="previewPdfItem(${i})">👁 Preview</button>
+    <span class="share-btns">${it.st ? Object.entries(CHANNELS).map(([ch, c]) => `<button class="inv-btn${sendAddress(it.st.store, ch)
+      ? '' : ' off'}" onclick="sendStatementItem(${i}, '${ch}')" title="${c.name}" aria-label="${c.name}">${c.icon}</button>`).join('') : ''}
+    <button class="inv-btn" onclick="previewPdfItem(${i})">👁 Preview</button>
     <button class="inv-btn" id="share-${i}" onclick="sharePdfItem(${i})">${canShareFiles() ? '📤 Share' : '📄 Save'}</button></span></div>`).join('');
   document.getElementById('shareSheet').hidden = false;
+}
+
+function sendStatementItem(i, ch) {
+  const it = SHARE.items[i];
+  if (it?.st) return sendStatement(it.st.store.id, ch, it.doc, it.st);
 }
 
 async function sharePdfItem(i) {
@@ -572,12 +580,15 @@ const DEFAULT_TEMPLATES = {
   whatsapp_template: 'Hi {contact},\n\nYour invoice {number} for {date} from {business} is ready.\nBalance due: {amount} ({payment})\n\nView or download it here:\n{link}\n\nThank you!',
   email_subject: 'Invoice {number} from {business}',
   email_template: 'Hi {contact},\n\nPlease find your invoice {number} for the delivery on {date}.\n\nBalance due: {amount}\nPayment: {payment}\n\nView or download the invoice (PDF):\n{link}\n\nThank you for your business,\n{business}',
+  statement_whatsapp_template: 'Hi {contact},\n\nHere is your statement from {business} for {period}.\nAmount due: {amount} ({count})\n\nView it here (tap an invoice number on it to open that invoice):\n{link}\n\nThank you!',
+  statement_email_subject: 'Statement from {business}: {amount} due',
+  statement_email_template: 'Hi {contact},\n\nPlease find your statement for {period}.\n\nAmount due: {amount} ({count})\n\nView or download the statement (PDF). Tap an invoice number on it to open that invoice:\n{link}\n\nPayment details are on the statement.\n\nThank you for your business,\n{business}',
 };
 const CHANNELS = {
   whatsapp: { icon: '💬', name: 'WhatsApp', field: 'phone', go: 'Open WhatsApp' },
   email:    { icon: '✉️', name: 'Email',    field: 'email', go: 'Open email' },
 };
-const SEND = { ch: null, rec: null, to: '', done: false };
+const SEND = { ch: null, to: '', done: false, onSent: null };
 
 function validEmail(e) { return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(e || '').trim()) && String(e).trim().length <= 254; }
 
@@ -611,8 +622,23 @@ function messageValues(rec, biz, link) {
 // The saved template, or the default before one is saved (or schema.sql re-run)
 const template = (biz, k) => String(biz[k] ?? '').trim() ? String(biz[k]) : DEFAULT_TEMPLATES[k];
 
-// Short link to an invoice's PDF: <app>/i.html#<invoice no>-<10 random characters>
-const shortLink = code => new URL(`i.html#${code}`, location.href).href;
+// Short link to a PDF on the app's public address (APP_URL in index.html):
+// <app>/i.html#<invoice no>-<10 random characters>, or #st<yymmdd>-<store>-… for a statement
+const shortLink = code => new URL(`i.html#${code}`, APP_URL).href;
+
+// The PDF in private storage (folder: 'YYYY-MM'), with a link for LINK_DAYS saved under `code`
+async function storePdfLink(doc, code, folder, row) {
+  const path = `${folder}/${code}.pdf`;
+  const bucket = sb.storage.from(PDF_BUCKET);
+  const up = await bucket.upload(path, doc.output('blob'), { contentType: 'application/pdf', upsert: false });
+  if (up.error) throw new Error(`Could not upload the PDF (${up.error.message}). Re-run supabase/schema.sql.`);
+  const { data, error } = await bucket.createSignedUrl(path, LINK_DAYS * 86400);
+  if (error || !data?.signedUrl) throw new Error(`Could not make the PDF link (${error?.message || 'no link'})`);
+  const saved = await sb.from('invoice_links').insert({ code, path, url: data.signedUrl,
+    expires_at: new Date(Date.now() + (LINK_DAYS * 86400 - 60) * 1000).toISOString(), ...row });
+  if (saved.error) throw new Error(`Could not save the link (${saved.error.message}). Re-run supabase/schema.sql.`);
+  return shortLink(code);
+}
 const randomCode = () => Array.from(crypto.getRandomValues(new Uint8Array(10)), b => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
 
 // A link to this invoice's PDF that works for at least 30 more days: the last
@@ -629,29 +655,29 @@ async function invoiceLink(rec, biz, doc) {
   if (same) return shortLink(same.code);
 
   doc ||= await invoicesPdf([rec], biz, `Invoice ${rec.no}`);
-  const code = `${rec.no}-${randomCode()}`;
-  const path = `${rec.date.slice(0, 7)}/${code}.pdf`;
-  const bucket = sb.storage.from(PDF_BUCKET);
-  const up = await bucket.upload(path, doc.output('blob'), { contentType: 'application/pdf', upsert: false });
-  if (up.error) throw new Error(`Could not upload the PDF (${up.error.message}). Re-run supabase/schema.sql.`);
-  const { data, error } = await bucket.createSignedUrl(path, LINK_DAYS * 86400);
-  if (error || !data?.signedUrl) throw new Error(`Could not make the PDF link (${error?.message || 'no link'})`);
-  const saved = await sb.from('invoice_links').insert({ code, invoice_id: rec.invoiceId, number: rec.no, amount: due, path,
-    url: data.signedUrl, expires_at: new Date(Date.now() + (LINK_DAYS * 86400 - 60) * 1000).toISOString() });
-  if (saved.error) throw new Error(`Could not save the link (${saved.error.message})`);
-  return shortLink(code);
+  return storePdfLink(doc, `${rec.no}-${randomCode()}`, rec.date.slice(0, 7), { invoice_id: rec.invoiceId, number: rec.no, amount: due });
+}
+
+// A new link to a statement PDF (statements change with every payment, so no reuse)
+function statementLink(doc, st) {
+  const today = isoDate(new Date());
+  const number = `st${today.slice(2).replaceAll('-', '')}-${String(st.store.id).padStart(3, '0')}`;
+  return storePdfLink(doc, `${number}-${randomCode()}`, today.slice(0, 7), { invoice_id: null, number, amount: st.due });
+}
+
+// A store has no number / email for this channel: say so (true = can send)
+function checkAddress(store, ch) {
+  if (sendAddress(store, ch)) return true;
+  showToast(`${store.name} has no ${ch === 'whatsapp' ? 'phone number' : 'email'}: `
+    + (isAdmin() ? 'add it in Stores first' : 'ask an admin to add it in Stores'));
+  return false;
 }
 
 // Invoices tab: 💬 WhatsApp / ✉️ Email on one invoice
 async function sendInvoice(key, ch) {
   const x = invRow(key);
   const c = CHANNELS[ch];
-  if (!x || !c || INV.busy) return;
-  if (!sendAddress(x.store, ch)) {
-    showToast(`${x.store.name} has no ${ch === 'whatsapp' ? 'phone number' : 'email'}: `
-      + (isAdmin() ? 'add it in Stores first' : 'ask an admin to add it in Stores'));
-    return;
-  }
+  if (!x || !c || INV.busy || !checkAddress(x.store, ch)) return;
   if (typeof window.jspdf === 'undefined') { showToast('PDF library loading, try again in a moment...'); return; }
   if (!x.inv && !unpricedConfirm(x.unpriced)) return;
   INV.busy = true;
@@ -661,7 +687,20 @@ async function sendInvoice(key, ch) {
     if (!biz) return;
     const [rec] = await invoiceRecs([{ storeId: x.storeId, date: x.date }], true);  // saved first
     if (!rec) { showToast('No order on this day'); return; }
-    openSendSheet(ch, rec, biz, await invoiceLink(rec, biz));
+    const vals = messageValues(rec, biz, await invoiceLink(rec, biz));
+    openSendSheet(ch, {
+      store: rec.store, title: `Send invoice ${rec.no}`, what: 'invoice',
+      subject: fillTemplate(template(biz, 'email_subject'), { ...vals, link: '' }),
+      text: fillTemplate(template(biz, ch === 'email' ? 'email_template' : 'whatsapp_template'), vals),
+      onSent: async () => {
+        if (rec.invoiceId) {
+          const { error } = await sb.rpc('mark_invoices_sent', { p_ids: [rec.invoiceId] });
+          if (error) console.warn('mark sent:', error.message);
+        }
+        showToast(`Invoice ${rec.no} sent to ${rec.store.name} ✓`);
+        await loadInvoicesPage();
+      },
+    });
   } catch (error) {
     showToast('⚠️ ' + friendlyError(error));
   } finally {
@@ -670,17 +709,49 @@ async function sendInvoice(key, ch) {
   }
 }
 
-function openSendSheet(ch, rec, biz, link) {
+// Customers: 💬 WhatsApp / ✉️ Email a store's statement for the dates at the
+// top. doc: the statement PDF if already made (from the Statements list).
+async function sendStatement(storeId, ch, doc, st) {
+  const store = storeById(storeId);
   const c = CHANNELS[ch];
-  Object.assign(SEND, { ch, rec, to: sendAddress(rec.store, ch), done: false });
-  const vals = messageValues(rec, biz, link);
-  document.getElementById('sendTitle').textContent = `${c.icon} Send invoice ${rec.no} by ${c.name}`;
-  document.getElementById('sendTo').innerHTML = `To <b>${safeText(rec.store.name)}</b> · ${safeText(ch === 'whatsapp' ? '+' + SEND.to : SEND.to)}`;
+  if (!c || INV.busy || !checkAddress(store, ch)) return;
+  if (typeof window.jspdf === 'undefined') { showToast('PDF library loading, try again in a moment...'); return; }
+  const from = document.getElementById('invFrom').value, to = document.getElementById('invTo').value;
+  if (!st && (!from || !to || from > to)) { showToast('Choose the dates at the top first'); return; }
+  INV.busy = true;
+  showToast(`Preparing the ${c.name} message…`);
+  try {
+    const biz = await loadBusiness();
+    if (!biz) return;
+    st ||= await statementData(storeId, from, to);
+    if (!st.rows.length) { showToast(`${store.name} owes nothing for invoices in these dates`); return; }
+    doc ||= await statementPdf(st, biz, document.getElementById('stmtWithInvoices')?.checked ?? false);
+    const n = st.rows.length;
+    const vals = { contact: store.contact_name || store.name, store: store.name, period: `${auDate(st.from)} - ${auDate(st.to)}`,
+      amount: money(st.due), count: `${n} unpaid invoice${n === 1 ? '' : 's'}`, business: biz.business_name,
+      link: await statementLink(doc, st) };
+    openSendSheet(ch, {
+      store, title: 'Send statement', what: 'statement',
+      subject: fillTemplate(template(biz, 'statement_email_subject'), { ...vals, link: '' }),
+      text: fillTemplate(template(biz, ch === 'email' ? 'statement_email_template' : 'statement_whatsapp_template'), vals),
+      onSent: () => showToast(`Statement sent to ${store.name} ✓`),
+    });
+  } catch (error) {
+    showToast('⚠️ ' + friendlyError(error));
+  } finally { INV.busy = false; }
+}
+
+// m: { store, title, what ('invoice' / 'statement'), subject, text, onSent }
+function openSendSheet(ch, m) {
+  const c = CHANNELS[ch];
+  Object.assign(SEND, { ch, to: sendAddress(m.store, ch), done: false, onSent: m.onSent });
+  document.getElementById('sendTitle').textContent = `${c.icon} ${m.title} by ${c.name}`;
+  document.getElementById('sendTo').innerHTML = `To <b>${safeText(m.store.name)}</b> · ${safeText(ch === 'whatsapp' ? '+' + SEND.to : SEND.to)}`;
   const subject = document.getElementById('sendSubject');
   subject.hidden = ch !== 'email';
-  subject.value = ch === 'email' ? fillTemplate(template(biz, 'email_subject'), { ...vals, link: '' }) : '';
-  document.getElementById('sendText').value = fillTemplate(template(biz, ch === 'email' ? 'email_template' : 'whatsapp_template'), vals);
-  document.getElementById('sendHint').textContent = `You can change the message here. The link opens the invoice PDF for ${LINK_DAYS} days.`;
+  subject.value = ch === 'email' ? m.subject : '';
+  document.getElementById('sendText').value = m.text;
+  document.getElementById('sendHint').textContent = `You can change the message here. The link opens the ${m.what} PDF for ${LINK_DAYS} days.`;
   const go = document.getElementById('sendGo');
   go.textContent = `${c.icon} ${c.go}`;
   go.classList.toggle('wa', ch === 'whatsapp');
@@ -697,36 +768,33 @@ function updateSendLink() {
       + `&body=${encodeURIComponent(text.replace(/\r?\n/g, '\r\n'))}`;
 }
 
-// The WhatsApp / email link was tapped: note the invoice as sent
+// The WhatsApp / email link was tapped
 async function sendOpened() {
-  const rec = SEND.rec;
-  if (!rec || SEND.done) return;
+  const onSent = SEND.onSent;
+  if (!onSent || SEND.done) return;
   SEND.done = true;
   setTimeout(closeSendSheet, 300);  // after the link has opened
-  if (rec.invoiceId) {
-    const { error } = await sb.rpc('mark_invoices_sent', { p_ids: [rec.invoiceId] });
-    if (error) console.warn('mark sent:', error.message);
-  }
-  showToast(`Invoice ${rec.no} sent to ${rec.store.name} ✓`);
-  await loadInvoicesPage();
+  await onSent();
 }
 
 function closeSendSheet() {
   document.getElementById('sendSheet').hidden = true;
-  SEND.rec = null;
+  SEND.onSent = null;
 }
 
-// Admin: the message templates (business_settings)
+// Admin: the message templates (business_settings), field id per column
+const TEMPLATE_FIELDS = {
+  whatsapp_template: 'tplWhatsapp', email_subject: 'tplEmailSubject', email_template: 'tplEmail',
+  statement_whatsapp_template: 'tplStWhatsapp', statement_email_subject: 'tplStEmailSubject', statement_email_template: 'tplStEmail',
+};
 async function loadTemplates() {
-  const { data, error } = await sb.from('business_settings').select('whatsapp_template, email_subject, email_template').eq('id', 1).maybeSingle();
+  const { data, error } = await sb.from('business_settings').select(Object.keys(TEMPLATE_FIELDS).join(', ')).eq('id', 1).maybeSingle();
   if (error) { showToast('⚠️ Templates need the latest database update: re-run supabase/schema.sql.'); return; }
-  setTemplateFields(Object.fromEntries(Object.keys(DEFAULT_TEMPLATES).map(k => [k, template(data || {}, k)])));
+  setTemplateFields(Object.fromEntries(Object.keys(TEMPLATE_FIELDS).map(k => [k, template(data || {}, k)])));
 }
 
 function setTemplateFields(t) {
-  document.getElementById('tplWhatsapp').value = t.whatsapp_template;
-  document.getElementById('tplEmailSubject').value = t.email_subject;
-  document.getElementById('tplEmail').value = t.email_template;
+  Object.entries(TEMPLATE_FIELDS).forEach(([k, id]) => { document.getElementById(id).value = t[k]; });
 }
 
 function resetTemplates() {
@@ -735,12 +803,8 @@ function resetTemplates() {
 }
 
 async function saveTemplates() {
-  const fields = {
-    whatsapp_template: document.getElementById('tplWhatsapp').value.trim(),
-    email_subject: document.getElementById('tplEmailSubject').value.trim(),
-    email_template: document.getElementById('tplEmail').value.trim(),
-  };
-  if (Object.values(fields).some(v => !v)) { showToast('Fill in all three, or press Use default'); return; }
+  const fields = Object.fromEntries(Object.entries(TEMPLATE_FIELDS).map(([k, id]) => [k, document.getElementById(id).value.trim()]));
+  if (Object.values(fields).some(v => !v)) { showToast('Fill in every template, or press Use default'); return; }
   const res = await dbCall(sb.from('business_settings').update(fields).eq('id', 1).select('id'), true);
   if (res.ok) showToast('Message templates saved ✓');
 }
@@ -777,7 +841,7 @@ async function sendStatements(storeId) {
       const st = await statementData(id, from, to);
       if (!storeId && !st.rows.length) continue;  // nothing owing in these dates
       const doc = await statementPdf(st, biz, withInvoices);
-      items.push({ label: `${st.store.name} · ${money(st.due)}`, doc, title: `Statement ${st.store.name}`,
+      items.push({ label: `${st.store.name} · ${money(st.due)}`, doc, st, title: `Statement ${st.store.name}`,
         filename: `statement-${fileSafe(st.store.name)}-${from}-to-${to}.pdf` });
     }
     if (!items.length) { showToast('No store owes anything for invoices in these dates'); return; }
@@ -1369,7 +1433,12 @@ function customerDetail(x) {
     <div class="inv-opening">Opening balance (owed on ${ACCOUNTS_START ? auDate(ACCOUNTS_START) : 'the start date'})
       <input type="number" inputmode="decimal" step="0.01" min="0" id="openingAmount" value="${x.opening ? x.opening.toFixed(2) : ''}" placeholder="$0.00">
       <button class="inv-btn" onclick="saveOpening(${x.storeId})">Save</button></div>
-    <div class="inv-actions"><button class="inv-btn" onclick="sendStatements(${x.storeId})">📄 Statement for the dates above</button></div>
+    <div class="inv-h">Statement for the dates above</div>
+    <div class="inv-actions">${Object.entries(CHANNELS).map(([ch, c]) => {
+      const to = sendAddress(x.store, ch);
+      return `<button class="inv-btn${to ? '' : ' off'}" onclick="sendStatement(${x.storeId}, '${ch}')"
+        title="${to ? safeText(ch === 'whatsapp' ? '+' + to : to) : `No ${ch === 'whatsapp' ? 'phone number' : 'email'} for this store`}">${c.icon} ${c.name}</button>`;
+    }).join('')}<button class="inv-btn" onclick="sendStatements(${x.storeId})">📄 Preview / save</button></div>
   </div>`;
 }
 

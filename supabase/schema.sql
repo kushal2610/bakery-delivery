@@ -837,13 +837,24 @@ alter table public.business_settings
   add column if not exists email_template text not null default
     E'Hi {contact},\n\nPlease find your invoice {number} for the delivery on {date}.\n\nBalance due: {amount}\nPayment: {payment}\n\nView or download the invoice (PDF):\n{link}\n\nThank you for your business,\n{business}'
     check (length(email_template) <= 4000);
+-- Statements (Customers tab): {contact} {store} {period} {amount} {count} {business} {link}
+alter table public.business_settings
+  add column if not exists statement_whatsapp_template text not null default
+    E'Hi {contact},\n\nHere is your statement from {business} for {period}.\nAmount due: {amount} ({count})\n\nView it here (tap an invoice number on it to open that invoice):\n{link}\n\nThank you!'
+    check (length(statement_whatsapp_template) <= 2000),
+  add column if not exists statement_email_subject text not null default 'Statement from {business}: {amount} due'
+    check (length(statement_email_subject) <= 200),
+  add column if not exists statement_email_template text not null default
+    E'Hi {contact},\n\nPlease find your statement for {period}.\n\nAmount due: {amount} ({count})\n\nView or download the statement (PDF). Tap an invoice number on it to open that invoice:\n{link}\n\nPayment details are on the statement.\n\nThank you for your business,\n{business}'
+    check (length(statement_email_template) <= 4000);
 
--- Short links to invoice PDFs: the app's page i.html#<code> asks
+-- Short links to invoice and statement PDFs: the app's page i.html#<code> asks
 -- invoice_link(<code>) for the PDF's storage link and opens it. The code is
--- the invoice number plus 10 random characters, so links can't be guessed.
--- Removed with the invoice when an admin unlocks it.
+-- the invoice number (statements: st<yymmdd>-<store>) plus 10 random
+-- characters, so links can't be guessed. An invoice's links are removed when
+-- an admin unlocks it.
 create table if not exists public.invoice_links (
-  code       text primary key check (code ~ '^[0-9]{6}-[0-9]{3,}-[a-z0-9]{10}$'),
+  code       text primary key,
   invoice_id bigint references public.invoices (id) on delete cascade,
   number     text not null,
   amount     numeric(12, 2) not null,  -- balance due on the PDF (a changed amount gets a new link)
@@ -853,6 +864,9 @@ create table if not exists public.invoice_links (
   created_at timestamptz not null default now(),
   created_by uuid default auth.uid() references auth.users (id) on delete set null
 );
+alter table public.invoice_links drop constraint if exists invoice_links_code_check;
+alter table public.invoice_links add constraint invoice_links_code_check
+  check (code ~ '^(st)?[0-9]{6}-[0-9]{3,}-[a-z0-9]{10}$');
 create index if not exists invoice_links_number on public.invoice_links (number);
 alter table public.invoice_links enable row level security;
 revoke all on public.invoice_links from anon;

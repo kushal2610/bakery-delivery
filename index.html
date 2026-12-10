@@ -684,7 +684,7 @@
   .share-title { font-family: 'Playfair Display', serif; font-size: 17px; font-weight: 700; color: var(--brown); }
   .share-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 14px; color: var(--brown);
     padding: 6px 0; border-bottom: 1px solid var(--border); }
-  .share-btns { display: flex; gap: 6px; flex-shrink: 0; }
+  .share-btns { display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
   .pdf-viewer { position: fixed; inset: 0; z-index: 400; background: #3a3a3a; display: flex; flex-direction: column; }
   .pdf-viewer[hidden] { display: none; }
   .pdf-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px;
@@ -948,6 +948,7 @@
   <div id="invStart" class="inv-start"></div>
   <details class="inv-tpl" id="invTemplates" data-roles="admin" ontoggle="if (this.open) loadTemplates()">
     <summary>✉️ Message templates (WhatsApp &amp; email)</summary>
+    <div class="inv-h">Invoices</div>
     <div class="inv-hint">Filled in when you send an invoice: {contact} {store} {number} {date} {amount} {payment} {business} {link}.
       {link} opens the invoice PDF (works for 60 days); it's added at the end if the message doesn't have it.</div>
     <label class="modal-label" for="tplWhatsapp">WhatsApp message</label>
@@ -956,6 +957,14 @@
     <input id="tplEmailSubject" class="send-input" maxlength="200">
     <label class="modal-label" for="tplEmail">Email message</label>
     <textarea id="tplEmail" class="send-input" rows="10" maxlength="4000"></textarea>
+    <div class="inv-h">Statements (Customers)</div>
+    <div class="inv-hint">Filled in: {contact} {store} {period} {amount} (amount due) {count} (e.g. "3 unpaid invoices") {business} {link}.</div>
+    <label class="modal-label" for="tplStWhatsapp">WhatsApp message</label>
+    <textarea id="tplStWhatsapp" class="send-input" rows="8" maxlength="2000"></textarea>
+    <label class="modal-label" for="tplStEmailSubject">Email subject</label>
+    <input id="tplStEmailSubject" class="send-input" maxlength="200">
+    <label class="modal-label" for="tplStEmail">Email message</label>
+    <textarea id="tplStEmail" class="send-input" rows="10" maxlength="4000"></textarea>
     <div class="route-actions">
       <button class="route-btn" onclick="resetTemplates()">Use default</button>
       <button class="route-btn btn-dark" onclick="saveTemplates()">Save templates</button>
@@ -1318,6 +1327,9 @@
 // supabase/schema.sql. Never put the secret "service_role" key here.
 const SUPABASE_URL      = 'https://mgtaahcepkuqqljxqazt.supabase.co';
 const SUPABASE_ANON_KEY = 'sb_publishable_c0UXjUi96mLiSNJGdY8wuQ_cgEGX8gY';
+// The app's public web address: invoice and statement links sent to stores
+// always point here (to i.html), even when sending from a local copy
+const APP_URL           = 'https://kushal2610.github.io/bakery-delivery/';
 const SUPABASE_READY    = !SUPABASE_URL.includes('YOUR-PROJECT-REF') && !SUPABASE_ANON_KEY.startsWith('YOUR-');
 
 // Before this hour the app opens on today's deliveries, from it on tomorrow's

@@ -405,6 +405,34 @@ window.runTests = async function () {
         closeShareSheet();
         $('stmtWithInvoices').checked = false;
 
+        // statements straight to the store by WhatsApp / email
+        const stDay = isoDate(new Date()).slice(2).replaceAll('-', '');
+        ok('customer: 💬 WhatsApp / ✉️ Email for the statement (faded without a contact)',
+          /💬 WhatsApp/.test(customerDetail(CUST.rows.find(x => x.storeId === 3))) && /inv-btn off[^>]*>✉️ Email/.test(customerDetail(CUST.rows.find(x => x.storeId === 3))));
+        await sendStatement(3, 'whatsapp');
+        const sm = decodeURIComponent($('sendGo').href.split('?text=')[1] || '');
+        const stLink = M.db.invoice_links.at(-1);
+        ok('statement by WhatsApp: template filled in, link to the statement PDF', !$('sendSheet').hidden
+          && $('sendGo').href.startsWith('https://wa.me/61412345678?text=')
+          && sm.startsWith(`Hi Sam Test,\n\nHere is your statement from Test Bakery (Example) for ${auDate(D)} - ${auDate(D)}.\nAmount due: $30.00 (1 unpaid invoice)`)
+          && stLink.code.startsWith(`st${stDay}-003-`) && sm.includes(`${location.origin}/i.html#${stLink.code}`)
+          && stLink.invoice_id == null && stLink.amount === 30 && !!M.files[`invoice-pdfs/${stLink.path}`]
+          && /Send statement by WhatsApp/.test($('sendTitle').textContent), [sm, stLink]);
+        await sendOpened();
+        await until(() => $('sendSheet').hidden);
+        ok('statement sent: toast, sheet closed', /Statement sent to Hamara Gaadi \(Kellyville\)/.test(toast()), toast());
+        await sendStatement(3, 'email');
+        ok('a store without an email: statement not sent', /has no email/.test(toast()) && $('sendSheet').hidden, toast());
+        await sendStatements();
+        const row3 = [...$('shareList').querySelectorAll('.share-row')].find(r => /Hamara Gaadi \(Kellyville\)/.test(text(r)));
+        ok('Statements list: each row has 💬 / ✉️ buttons', !!row3 && row3.querySelectorAll('button[aria-label="WhatsApp"], button[aria-label="Email"]').length === 2);
+        const nFiles2 = Object.keys(M.files).length;
+        await sendStatementItem(SHARE.items.findIndex(it => it.st.store.id === 3), 'whatsapp');
+        ok('from the list: sends that statement (its PDF uploaded once)', !$('sendSheet').hidden && Object.keys(M.files).length === nFiles2 + 1
+          && /Amount due: \$30\.00/.test(decodeURIComponent($('sendGo').href)));
+        closeSendSheet();
+        closeShareSheet();
+
         // CSV
         M.db.customer_payments.push({ id: 500, store_id: 3, paid_on: D, amount: 10, method: 'online', reference: '=HYPERLINK("x")' });
         exportInvoicesCsv();
@@ -440,7 +468,7 @@ window.runTests = async function () {
       ok('store email and phone saved', dbStore(7).email === 'accounts@uma.example' && dbStore(7).phone === '0412 000 111', dbStore(7));
       await openInv();
       INV.open = null; toggleInvoice(k7);
-      const sendBtns = () => [...document.querySelectorAll('.inv-detail .inv-actions button')].filter(b => /WhatsApp|Email/.test(text(b)));
+      const sendBtns = () => [...document.querySelectorAll('#invList .inv-detail .inv-actions button')].filter(b => /WhatsApp|Email/.test(text(b)));
       ok('invoice: 💬 WhatsApp and ✉️ Email buttons', sendBtns().map(text).join() === '💬 WhatsApp,✉️ Email'
         && sendBtns().every(b => !b.classList.contains('off')), sendBtns().map(b => b.outerHTML));
       const filesBefore = Object.keys(M.files).length;

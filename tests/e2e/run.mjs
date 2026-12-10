@@ -26,9 +26,14 @@ const setConfig = (page, url, key) => {
   if (n !== 2) throw new Error('Supabase config constants not found');
   return page;
 };
-// The real project's URL/key in index.html are never used by the tests
+// The app's public address: links sent to stores must never point at a local copy
+const appUrl = app.match(/const APP_URL\s*=\s*'([^']*)';/)?.[1] || '';
+const appUrlOk = /^https:\/\/[^/]+\/.*\/$/.test(appUrl) || /^https:\/\/[^/]+\/$/.test(appUrl);
+// The real project's URL/key/address in index.html are never used by the tests
 writeFileSync(join(out, 'app.html'),
-  setConfig(mocked, 'https://test.supabase.co', 'test-key').replace('</body>', '<script src="tests.js"></script>\n</body>'));
+  setConfig(mocked, 'https://test.supabase.co', 'test-key')
+    .replace(/const APP_URL\s*=\s*'[^']*';/, `const APP_URL = new URL('./', location.href).href;  // test server`)
+    .replace('</body>', '<script src="tests.js"></script>\n</body>'));
 writeFileSync(join(out, 'unconfigured.html'),
   setConfig(mocked, 'https://YOUR-PROJECT-REF.supabase.co', 'YOUR-ANON-OR-PUBLISHABLE-KEY'));
 for (const f of ['mock_supabase.js', 'tests.js']) copyFileSync(join(here, f), join(out, f));
@@ -119,6 +124,7 @@ report((setup[0] === false && /Setup needed/.test(setup[1]) && setup[2] === true
 
 // 1b. The short invoice link page (i.html)
 report(`${sameConfig ? 'PASS' : 'FAIL'} i.html uses the same Supabase URL and key as index.html`);
+report(`${appUrlOk ? 'PASS' : 'FAIL'} index.html has the app's public https address for links (APP_URL)  ${appUrl}`);
 await navigate(`${site}/i.html#${LINK_OK}`);
 await sleep(1500);
 const opened = await evaluate('location.href');
@@ -127,6 +133,10 @@ await navigate(`${site}/i.html#261211-004-zzzzzzzzzz`);
 await sleep(1000);
 const expired = await evaluate(`[document.getElementById('title').textContent, document.getElementById('msg').textContent, location.pathname]`);
 report(`${expired[0] === 'Invoice 261211-004' && /expired/.test(expired[1]) && expired[2] === '/i.html' ? 'PASS' : 'FAIL'} link page: unknown or expired code says so${expired[0] === 'Invoice 261211-004' ? '' : '  ' + JSON.stringify(expired)}`);
+await navigate(`${site}/i.html?st261211-004-zzzzzzzzzz`);
+await sleep(1000);
+const stmt = await evaluate(`[document.getElementById('title').textContent, document.getElementById('msg').textContent]`);
+report(`${stmt[0] === 'Your statement' && /statement has been updated/.test(stmt[1]) ? 'PASS' : 'FAIL'} link page: statement links are recognised${stmt[0] === 'Your statement' ? '' : '  ' + JSON.stringify(stmt)}`);
 linkCalls = [];
 await navigate(`${site}/i.html?261211`);  // (a new page: a #-only change wouldn't reload)
 await sleep(600);

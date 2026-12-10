@@ -226,10 +226,17 @@ date and page numbers.
   is a link that opens that invoice's PDF (same short links as above, 60
   days). Tick "Add the invoices as pages (instead of links)" to put the
   invoices themselves after the statement in the same PDF instead.
-  - **📄 Statement for the dates above** on a store: just that store.
+  - On a store: **💬 WhatsApp / ✉️ Email** sends its statement for the dates
+    above straight to the store, like invoices: your statement template filled
+    in (`{contact}` `{store}` `{period}` `{amount}` `{count}` `{business}`
+    `{link}`) and a short link to the statement PDF (`…/i.html#st…`, 60
+    days). **📄 Preview / save** shows or saves it instead.
+  - Links always use the app's public address (`APP_URL` near the top of the
+    script in index.html, now `https://kushal2610.github.io/bakery-delivery/`),
+    even when you send from a copy opened on your computer.
   - **📤 Statements** at the top: one for every store that owes something in
-    those dates, each with its own **Preview** and Share/Save button (phones
-    only open the Share sheet one file per tap).
+    those dates, each with its own **💬 / ✉️**, **Preview** and Share/Save
+    buttons (phones only open the Share sheet one file per tap).
 - **⬇ Invoices CSV / ⬇ Payments CSV** (Customers): the invoices or payments in
   the chosen dates, for your accountant or as a backup. Opens in Excel.
 

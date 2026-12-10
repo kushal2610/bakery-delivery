@@ -374,6 +374,14 @@ await addLink('admin', `${i8.number}-eeeeeeeeee`, pdfUrl, `now() - interval '1 m
 ok('an expired link gets nothing', (await as(db, null, 'select public.invoice_link($1) u', [`${i8.number}-eeeeeeeeee`])).rows?.[0]?.u === null);
 ok('nobody can change a link', (await as(db, 'admin', `update public.invoice_links set url = url returning code`)).error
   || (await as(db, 'admin', `update public.invoice_links set url = url returning code`)).rows?.length === 0);
+const stCode = 'st261211-008-abcdefghij';
+ok('statement links: st<date>-<store>-<code>, no invoice', !(await as(db, 'admin',
+  `insert into public.invoice_links (code, invoice_id, number, amount, path, url, expires_at)
+   values ($1, null, 'st261211-008', 30, 'p.pdf', $2, now() + interval '60 days')`, [stCode, pdfUrl])).error
+  && (await as(db, null, 'select public.invoice_link($1) u', [stCode])).rows?.[0]?.u === pdfUrl);
+await db.query('delete from public.invoice_links where code = $1', [stCode]);
+const st2 = (await as(db, 'baker', 'select statement_whatsapp_template w, statement_email_subject s from public.business_settings')).rows?.[0] || {};
+ok('default statement templates', /\{period\}/.test(st2.w) && /\{link\}/.test(st2.w) && st2.s === 'Statement from {business}: {amount} due', st2);
 await as(db, 'admin', 'select public.unlock_invoice($1)', [i8.id]);
 ok('unlocking the invoice removes its links', (await as(db, null, 'select public.invoice_link($1) u', [goodCode])).rows?.[0]?.u === null
   && Number((await db.query('select count(*) n from public.invoice_links')).rows[0].n) === 0);
