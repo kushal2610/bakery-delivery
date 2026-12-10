@@ -381,21 +381,29 @@ window.runTests = async function () {
           && /Preview/.test(text($('shareList'))),
           text($('shareList')));
         previewPdfItem(0);
-        ok('statement preview: statement + its invoice', await pagesShown(2), document.querySelectorAll('#pdfPages canvas').length);
+        ok('statement preview: one page', await pagesShown(1), document.querySelectorAll('#pdfPages canvas').length);
         await runPreviewAction(0);
         const st = shared[0]?.text || '';
         const stPages = (st.match(/\/Type \/Page[^s]/g) || []).length;
-        ok('statement PDF: title, unpaid invoice, amount due, then the invoice itself', /\(STATEMENT\)/.test(st) && st.includes(`(${yymmdd}-004)`)
-          && st.includes('(Amount due: $32.50)') && stPages === 2 && /statement-Big-Apple-Tallawong-/.test(shared[0].name), [shared[0]?.name, stPages]);
+        const link4 = M.db.invoice_links.find(l => l.number === `${yymmdd}-004`);
+        ok('statement PDF: one page; the unpaid invoice number links to its PDF', /\(STATEMENT\)/.test(st) && st.includes(`(${yymmdd}-004  \\(open\\))`)
+          && st.includes('(Amount due: $32.50)') && stPages === 1 && /statement-Big-Apple-Tallawong-/.test(shared[0].name)
+          && !!link4 && st.includes(`/URI (${location.origin}/i.html#${link4.code})`) && /Tap an invoice number/.test(st), [shared[0]?.name, stPages, link4]);
+        ok('invoice link: saved with its PDF, amount and expiry', !!link4 && link4.amount === 32.5 && !!M.files[`invoice-pdfs/${link4.path}`]
+          && /^[a-z0-9]{10}$/.test(link4.code.slice(`${yymmdd}-004-`.length)) && link4.expires_at > new Date(Date.now() + 59 * 86400e3).toISOString(), link4);
         closeShareSheet();
-        $('stmtWithInvoices').checked = false;
+        const nLinks = M.db.invoice_links.length, nFiles = Object.keys(M.files).length;
+        await sendStatements();
+        ok('statements again: the same links are reused (nothing uploaded again)', M.db.invoice_links.length === nLinks && Object.keys(M.files).length === nFiles);
+        closeShareSheet();
+        $('stmtWithInvoices').checked = true;
         shared = [];
         await sendStatements(3);
         await sharePdfItem(0);
-        ok('one store\'s statement, without the invoices', shared.length === 1 && (shared[0].text.match(/\/Type \/Page[^s]/g) || []).length === 1
-          && shared[0].text.includes('(Amount due: $30.00)'));
+        ok('"invoices as pages": the statement and then the invoice', shared.length === 1 && (shared[0].text.match(/\/Type \/Page[^s]/g) || []).length === 2
+          && shared[0].text.includes('(Amount due: $30.00)') && !shared[0].text.includes('/URI'));
         closeShareSheet();
-        $('stmtWithInvoices').checked = true;
+        $('stmtWithInvoices').checked = false;
 
         // CSV
         M.db.customer_payments.push({ id: 500, store_id: 3, paid_on: D, amount: 10, method: 'online', reference: '=HYPERLINK("x")' });
@@ -444,8 +452,11 @@ window.runTests = async function () {
         && Object.keys(M.files).length === filesBefore + 1 && Object.keys(M.files).at(-1).startsWith(`invoice-pdfs/${D.slice(0, 7)}/${yymmdd}-007-`)
         && go.href.startsWith('https://wa.me/61412000111?text=') && go.target === '_blank'
         && msg.startsWith(`Hi Uma Mart, invoice ${yymmdd}-007 (${D.split('-').reverse().join('/')}): ${money(inv7.total - M.db.invoice_credits
-          .filter(c => c.store_id === 7 && c.delivery_date === D).reduce((t, c) => t + Number(c.amount), 0))}, Online.\nhttps://mock.supabase.co/storage/v1/object/sign/invoice-pdfs/`)
-        && msg.endsWith(`?token=t${60 * 86400}`) && $('sendSubject').hidden, [go.href, Object.keys(M.files)]);
+          .filter(c => c.store_id === 7 && c.delivery_date === D).reduce((t, c) => t + Number(c.amount), 0))}, Online.\n${location.origin}/i.html#${yymmdd}-007-`)
+        && /^[a-z0-9]{10}$/.test(msg.split(`${yymmdd}-007-`)[1]) && $('sendSubject').hidden, [go.href, Object.keys(M.files)]);
+      const link7 = M.db.invoice_links.at(-1);
+      ok('the short link points to the PDF\'s storage link (60 days)', msg.endsWith(`#${link7.code}`) && link7.invoice_id === inv7.id
+        && link7.url === `https://mock.supabase.co/storage/v1/object/sign/invoice-pdfs/${link7.path}?token=t${60 * 86400}`, link7);
       ok('WhatsApp: shows who it goes to; not marked sent until opened', /To Uma Mart · \+61412000111/.test(text($('sendTo'))) && !inv7.sent_at);
       $('sendText').value = 'Edited message'; updateSendLink();
       ok('the message can be changed before sending', go.href === 'https://wa.me/61412000111?text=Edited%20message');
@@ -455,11 +466,13 @@ window.runTests = async function () {
       await sendInvoice(k7, 'email');
       const mail = $('sendGo').href;
       ok('Email: mailto the store with subject and the template', mail.startsWith(`mailto:accounts@uma.example?subject=${encodeURIComponent(`Invoice ${yymmdd}-007 from Test Bakery (Example)`)}&body=`)
-        && decodeURIComponent(mail.split('&body=')[1]).startsWith('Hi Uma Mart,\r\nInvoice ') && /sign%2Finvoice-pdfs%2F/.test(mail)
+        && decodeURIComponent(mail.split('&body=')[1]).startsWith('Hi Uma Mart,\r\nInvoice ') && mail.includes(encodeURIComponent(`i.html#${link7.code}`))
+        && Object.keys(M.files).length === filesBefore + 1
         && !$('sendGo').hasAttribute('target') && !$('sendSubject').hidden, mail);
       closeSendSheet();
       await sendInvoice(`6|${D}`, 'email');
       ok('a store without an email: says so, nothing opens', /Anda Chowk has no email: add it in Stores/.test(toast()) && $('sendSheet').hidden, toast());
+      M.db.invoice_links.length = 0;  // no link to reuse
       M.setMissingRpc('storage', true);
       await sendInvoice(k7, 'whatsapp');
       ok('no storage folder yet: says to re-run schema.sql', /re-run supabase\/schema\.sql/i.test(toast()) && $('sendSheet').hidden, toast());
@@ -478,7 +491,7 @@ window.runTests = async function () {
       ok('templates saved', M.db.business_settings[0].whatsapp_template === 'G\'day {contact}, {number} is {amount}' && /saved/.test(toast()));
       await sendInvoice(k7, 'whatsapp');
       ok('new template used; link added at the end', decodeURIComponent($('sendGo').href.split('?text=')[1])
-        .startsWith(`G'day Uma Mart, ${yymmdd}-007 is $3.00\n\nhttps://mock.supabase.co/`), $('sendGo').href);
+        .startsWith(`G'day Uma Mart, ${yymmdd}-007 is $3.00\n\n${location.origin}/i.html#${yymmdd}-007-`), $('sendGo').href);
       closeSendSheet();
       resetTemplates();
       await saveTemplates();
@@ -523,9 +536,11 @@ window.runTests = async function () {
     await addCredit(`7|${D}`);
     ok('baker gives a credit', M.db.invoice_credits.length === 2 && M.db.invoice_credits[1].updated_by === 'u-baker');
     ok('baker: no template editor', $('invTemplates').hidden);
-    await sendInvoice(`7|${D}`, 'whatsapp');
-    ok('baker sends by WhatsApp (PDF uploaded by the baker)', !$('sendSheet').hidden && Object.values(M.files).at(-1).by === 'u-baker'
-      && $('sendGo').href.startsWith('https://wa.me/61412000111?text=Hi%20Uma%20Mart'), $('sendGo').href);
+    M.db.invoice_links.length = 0;
+    await sendInvoice(`3|${D}`, 'whatsapp');
+    ok('baker sends by WhatsApp (PDF and link made by the baker)', !$('sendSheet').hidden && Object.values(M.files).at(-1).by === 'u-baker'
+      && M.db.invoice_links.at(-1).number === `${yymmdd}-003`
+      && $('sendGo').href.startsWith('https://wa.me/61412345678?text=Hi%20Sam%20Test'), $('sendGo').href);
     closeSendSheet();
 
     // ════ DRIVER ═══════════════════════════════════════════════════════

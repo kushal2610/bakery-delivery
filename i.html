@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Invoice</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #faf7f2;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #2b1d12; }
+  main { max-width: 360px; padding: 24px 16px; text-align: center; }
+  img { width: 88px; height: auto; border-radius: 12px; }
+  h1 { font-size: 20px; margin: 16px 0 8px; }
+  p { font-size: 15px; line-height: 1.45; color: #6b5a4c; margin: 0 0 16px; }
+  a { display: inline-block; padding: 12px 20px; border-radius: 12px; background: #1a1a1a; color: #fff; text-decoration: none; font-weight: 600; }
+  a[hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <img src="gj06-logo.png" alt="">
+  <h1 id="title">Opening your invoice…</h1>
+  <p id="msg"></p>
+  <a id="open" hidden>Open the invoice (PDF)</a>
+</main>
+<script>
+// Short invoice link: i.html#<invoice no>-<code>. Asks the database for that
+// invoice's PDF link (invoice_link(), no login needed) and opens it.
+// Same public values as index.html (the publishable key is meant to be public).
+const SUPABASE_URL      = 'https://mgtaahcepkuqqljxqazt.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_c0UXjUi96mLiSNJGdY8wuQ_cgEGX8gY';
+
+(async () => {
+  const title = document.getElementById('title'), msg = document.getElementById('msg');
+  const fail = (t, m) => { title.textContent = t; msg.textContent = m; };
+  const code = decodeURIComponent((location.hash || location.search).slice(1)).trim().toLowerCase();
+  const m = code.match(/^(\d{6}-\d{3,})-[a-z0-9]{10}$/);
+  if (!m) { fail('Link not complete', 'This invoice link is missing a part. Please open it again from the message.'); return; }
+  title.textContent = `Opening invoice ${m[1]}…`;
+  try {
+    const headers = { apikey: SUPABASE_ANON_KEY, 'Content-Type': 'application/json' };
+    if (SUPABASE_ANON_KEY.startsWith('eyJ')) headers.Authorization = `Bearer ${SUPABASE_ANON_KEY}`;  // older anon key
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/invoice_link`, { method: 'POST', headers, body: JSON.stringify({ p_code: code }) });
+    const url = res.ok ? await res.json() : null;
+    // Only ever go to this project's invoice PDFs
+    if (typeof url !== 'string' || !url.startsWith(`${SUPABASE_URL}/storage/v1/object/sign/invoice-pdfs/`)) {
+      fail(`Invoice ${m[1]}`, 'This link has expired or the invoice has been updated. Please ask us for a new copy.');
+      return;
+    }
+    const a = document.getElementById('open');
+    a.href = url; a.hidden = false;
+    msg.textContent = 'If it doesn\'t open by itself, tap the button.';
+    location.replace(url);
+  } catch (_) {
+    fail(`Invoice ${m[1]}`, 'Could not load the invoice. Check your internet connection and try again.');
+  }
+})();
+</script>
+</body>
+</html>

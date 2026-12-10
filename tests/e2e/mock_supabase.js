@@ -24,7 +24,7 @@
       { id: 3, name: 'Usal Pav', icon: '🥙', sort: 3, archived: false },
     ],
     order_items: [], order_item_prices: [], prices: [], deliveries: [], production: [],
-    invoices: [], invoice_lines: [], invoice_credits: [], customer_payments: [], opening_balances: [],
+    invoices: [], invoice_lines: [], invoice_credits: [], customer_payments: [], opening_balances: [], invoice_links: [],
     business_settings: [{
       id: 1, business_name: 'Test Bakery (Example)', address: '1 Example St, Testville NSW 2000', phone: '0400 000 000',
       abn: '11 111 111 111', bank_name: 'Example Bank', account_name: 'Test Bakery', bsb: '000-000', account_no: '12345678',
@@ -48,19 +48,19 @@
     deliveries: ['delivery_date', 'store_id'],
     production: ['production_date', 'product_id'],
     invoices: ['id'], invoice_lines: ['invoice_id', 'product_id'], invoice_credits: ['id'],
-    customer_payments: ['id'], opening_balances: ['store_id'],
+    customer_payments: ['id'], opening_balances: ['store_id'], invoice_links: ['code'],
   };
   const nextId = { stores: 23, products: 4, prices: 1, invoices: 1, invoice_credits: 1, customer_payments: 1 };
   const ANY = ['admin', 'baker', 'driver'];
   const READ = {
     stores: ANY, products: ANY, order_items: ANY, business_settings: ANY,
     prices: ['admin'], order_item_prices: ['admin'], deliveries: ['admin'], production: ['admin', 'baker'],
-    invoices: ANY, invoice_lines: ANY, invoice_credits: ANY, customer_payments: ['admin'], opening_balances: ['admin'],
+    invoices: ANY, invoice_lines: ANY, invoice_credits: ANY, customer_payments: ['admin'], opening_balances: ['admin'], invoice_links: ['admin', 'baker'],
   };
   const WRITE = {
     stores: ['admin'], products: ['admin'], order_items: ['admin'], prices: ['admin'], deliveries: ['admin'],
     production: ['admin', 'baker'], order_item_prices: [], profiles: [], business_settings: ['admin'],
-    invoices: [], invoice_lines: [], invoice_credits: ['admin', 'baker'], customer_payments: ['admin'], opening_balances: ['admin'],
+    invoices: [], invoice_lines: [], invoice_credits: ['admin', 'baker'], customer_payments: ['admin'], opening_balances: ['admin'], invoice_links: ['admin', 'baker'],
   };
   const DELETE = { invoice_credits: ['admin'] };  // who may delete, where it differs from WRITE
   const log = [];
@@ -317,6 +317,7 @@
           if (me !== 'admin') return { data: null, error: { code: '42501', message: 'Only admins can unlock an invoice' } };
           db.invoices = db.invoices.filter(i => i.id !== args.p_id);
           db.invoice_lines = db.invoice_lines.filter(l => l.invoice_id !== args.p_id);
+          db.invoice_links = db.invoice_links.filter(l => l.invoice_id !== args.p_id);  // on delete cascade
           return { data: null, error: null };
         }
         if (me !== 'admin') return { data: null, error: { code: '42501', message: 'Only admins can change the delivery order' } };

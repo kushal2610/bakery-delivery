@@ -300,7 +300,8 @@ async function statementData(storeId, from, to) {
   return { store: storeById(storeId), from, to, rows, due: cents(rows.reduce((t, r) => t + r.balance, 0)) };
 }
 
-function drawStatement(doc, st, biz, logo) {
+// links: { invoice no: short link } shown as tappable invoice numbers
+function drawStatement(doc, st, biz, logo, links = {}) {
   const { L, R, W, ink, font, fit } = pdfKit(doc);
   const has = (label, v) => (v ? `${label}${v}` : '');
   const store = st.store;
@@ -328,7 +329,15 @@ function drawStatement(doc, st, biz, logo) {
     if (i % 2) { doc.setFillColor(236, 236, 236); doc.rect(L, y, W, 8, 'F'); }
     font('normal', 10); ink();
     doc.text(r.date ? auDate(r.date) : '-', L + 4, y + 5.5);
-    doc.text(fit(r.no, 46), col.no, y + 5.5);
+    if (links[r.no]) {  // blue, underlined, tappable
+      font('bold', 10); doc.setTextColor(20, 90, 200);
+      const label = `${r.no}  (open)`;
+      doc.text(label, col.no, y + 5.5);
+      const w = doc.getTextWidth(label);
+      doc.setDrawColor(20, 90, 200); doc.setLineWidth(0.2); doc.line(col.no, y + 6.3, col.no + w, y + 6.3);
+      doc.link(col.no, y + 1, w, 6, { url: links[r.no] });
+      font('normal', 10); ink();
+    } else doc.text(fit(r.no, 46), col.no, y + 5.5);
     doc.text(money(r.total), col.total, y + 5.5, { align: 'right' });
     doc.text(r.credits ? money(-r.credits) : '-', col.credits, y + 5.5, { align: 'right' });
     doc.text(r.paid ? money(-r.paid) : '-', col.paid, y + 5.5, { align: 'right' });
@@ -336,6 +345,11 @@ function drawStatement(doc, st, biz, logo) {
     y += 8;
   });
   if (!st.rows.length) { font('italic', 10); ink(); doc.text('Nothing owing for this period. Thank you!', L + 4, y + 6); y += 9; }
+  else if (Object.keys(links).length) {
+    font('italic', 9); doc.setTextColor(90, 90, 90);
+    doc.text(`Tap an invoice number to open that invoice (links work for ${LINK_DAYS} days).`, L + 4, y + 5.5); y += 7;
+    ink();
+  }
 
   if (y + 9 + 50 > 255) { doc.addPage(); y = 20; } else y += 9;
   const bank = [['Bank:', biz.bank_name], ['Name:', biz.account_name], ['BSB:', biz.bsb], ['Account:', biz.account_no]].filter(([, v]) => v);
@@ -344,17 +358,19 @@ function drawStatement(doc, st, biz, logo) {
   drawFooter(doc, [`${st.rows.length} unpaid invoice${st.rows.length === 1 ? '' : 's'}`, `${auDate(st.from)} - ${auDate(st.to)}`, `Amount due: ${money(st.due)}`]);
 }
 
-// Statement PDF, followed by the unpaid invoices themselves when `withInvoices`
+// Statement PDF. Each invoice number on it links to that invoice's PDF; with
+// `withInvoices` the invoices are added as pages instead.
 async function statementPdf(st, biz, withInvoices) {
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   doc.setProperties({ title: `Statement ${st.store.name}` });
   const logo = await logoDataUrl();
-  drawStatement(doc, st, biz, logo);
-  if (withInvoices) {
-    const keys = st.rows.filter(r => r.invoiceId).map(r => ({ storeId: st.store.id, date: r.date }));
-    for (const rec of await invoiceRecs(keys, false)) { doc.addPage(); drawInvoice(doc, invoiceData(rec, biz), logo); }
-  }
+  const keys = st.rows.filter(r => r.invoiceId).map(r => ({ storeId: st.store.id, date: r.date }));
+  const recs = keys.length ? await invoiceRecs(keys, false) : [];
+  const links = {};
+  if (!withInvoices) for (const rec of recs) links[rec.no] = await invoiceLink(rec, biz);
+  drawStatement(doc, st, biz, logo, links);
+  if (withInvoices) for (const rec of recs) { doc.addPage(); drawInvoice(doc, invoiceData(rec, biz), logo); }
   return doc;
 }
 
@@ -595,15 +611,35 @@ function messageValues(rec, biz, link) {
 // The saved template, or the default before one is saved (or schema.sql re-run)
 const template = (biz, k) => String(biz[k] ?? '').trim() ? String(biz[k]) : DEFAULT_TEMPLATES[k];
 
-// The PDF in private storage, and a link to it that works for LINK_DAYS
-async function invoicePdfLink(doc, rec) {
-  const path = `${rec.date.slice(0, 7)}/${rec.no}-${Date.now().toString(36)}.pdf`;
+// Short link to an invoice's PDF: <app>/i.html#<invoice no>-<10 random characters>
+const shortLink = code => new URL(`i.html#${code}`, location.href).href;
+const randomCode = () => Array.from(crypto.getRandomValues(new Uint8Array(10)), b => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
+
+// A link to this invoice's PDF that works for at least 30 more days: the last
+// one made, if its amount is unchanged; else the PDF goes to private storage
+// (doc: the PDF if already made) and gets a new link for LINK_DAYS.
+async function invoiceLink(rec, biz, doc) {
+  const due = cents(rec.total - creditsTotal(rec));
+  const soon = new Date(Date.now() + 30 * 86400e3).toISOString();
+  let q = sb.from('invoice_links').select('code, amount, expires_at').eq('number', rec.no).gt('expires_at', soon);
+  q = rec.invoiceId ? q.eq('invoice_id', rec.invoiceId) : q.is('invoice_id', null);
+  const found = await q;
+  if (found.error) throw new Error('Invoice links need the latest database update: re-run supabase/schema.sql.');
+  const same = found.data.find(l => Math.abs(Number(l.amount) - due) < 0.005);
+  if (same) return shortLink(same.code);
+
+  doc ||= await invoicesPdf([rec], biz, `Invoice ${rec.no}`);
+  const code = `${rec.no}-${randomCode()}`;
+  const path = `${rec.date.slice(0, 7)}/${code}.pdf`;
   const bucket = sb.storage.from(PDF_BUCKET);
   const up = await bucket.upload(path, doc.output('blob'), { contentType: 'application/pdf', upsert: false });
   if (up.error) throw new Error(`Could not upload the PDF (${up.error.message}). Re-run supabase/schema.sql.`);
   const { data, error } = await bucket.createSignedUrl(path, LINK_DAYS * 86400);
   if (error || !data?.signedUrl) throw new Error(`Could not make the PDF link (${error?.message || 'no link'})`);
-  return data.signedUrl;
+  const saved = await sb.from('invoice_links').insert({ code, invoice_id: rec.invoiceId, number: rec.no, amount: due, path,
+    url: data.signedUrl, expires_at: new Date(Date.now() + (LINK_DAYS * 86400 - 60) * 1000).toISOString() });
+  if (saved.error) throw new Error(`Could not save the link (${saved.error.message})`);
+  return shortLink(code);
 }
 
 // Invoices tab: 💬 WhatsApp / ✉️ Email on one invoice
@@ -625,9 +661,7 @@ async function sendInvoice(key, ch) {
     if (!biz) return;
     const [rec] = await invoiceRecs([{ storeId: x.storeId, date: x.date }], true);  // saved first
     if (!rec) { showToast('No order on this day'); return; }
-    const doc = await invoicesPdf([rec], biz, `Invoice ${rec.no}`);
-    const link = await invoicePdfLink(doc, rec);
-    openSendSheet(ch, rec, biz, link);
+    openSendSheet(ch, rec, biz, await invoiceLink(rec, biz));
   } catch (error) {
     showToast('⚠️ ' + friendlyError(error));
   } finally {
@@ -735,8 +769,9 @@ async function sendStatements(storeId) {
   try {
     const biz = await loadBusiness();
     if (!biz) return;
-    const withInvoices = document.getElementById('stmtWithInvoices')?.checked ?? true;
+    const withInvoices = document.getElementById('stmtWithInvoices')?.checked ?? false;
     const ids = storeId ? [storeId] : CUST.rows.filter(x => x.owing > 0.004).map(x => x.storeId);
+    showToast(ids.length > 1 ? `Preparing ${ids.length} statements…` : 'Preparing the statement…');
     const items = [];
     for (const id of ids) {
       const st = await statementData(id, from, to);

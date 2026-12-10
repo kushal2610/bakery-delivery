@@ -202,8 +202,12 @@ date and page numbers.
   **Open email** opens that store's chat or a new email with everything filled
   in; you press Send. The invoice is then marked **Sent**.
   - A web app can't attach a file in WhatsApp or email, so the message carries
-    a private link to the invoice PDF that works for **60 days** (anyone with
-    the link can open that one invoice; nothing else).
+    a short link to the invoice PDF, on the app's own address:
+    `…/i.html#261210-045-k3m9qzx2ab` (the invoice number plus 10 random
+    characters, so links can't be guessed). It works for **60 days**; anyone
+    with the link can open that one invoice, nothing else. Sending the same
+    invoice again reuses its link (a new one is made if its amount changed or
+    it has under 30 days left). Unlocking an invoice switches its links off.
   - The buttons are faded for a store with no phone / email (tapping says so).
     The preview offers them too.
   - **✉️ Message templates** (Invoices tab, admin): the WhatsApp message and the
@@ -218,9 +222,10 @@ date and page numbers.
   without saving them, with Print / Save from there.
 - **Statements** (Customers): a statement lists a store's **unpaid invoices
   in the dates chosen at the top**, with credits, what's been paid and the
-  amount due, plus your bank details. By default the unpaid invoices are
-  attached after it in the same PDF (untick "Attach the unpaid invoices" to
-  send just the statement).
+  amount due, plus your bank details. It's one page: each invoice number on it
+  is a link that opens that invoice's PDF (same short links as above, 60
+  days). Tick "Add the invoices as pages (instead of links)" to put the
+  invoices themselves after the statement in the same PDF instead.
   - **📄 Statement for the dates above** on a store: just that store.
   - **📤 Statements** at the top: one for every store that owes something in
     those dates, each with its own **Preview** and Share/Save button (phones

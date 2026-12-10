@@ -24,6 +24,7 @@
 --     customer payments, balances   edit     -       -     (invoice_balances(), store_accounts())
 --     message templates             edit    view    view   (business_settings)
 --     invoice PDFs for links        add     add      -     (storage bucket invoice-pdfs, private)
+--     short invoice links           add     add      -     (anyone with a link opens its PDF: invoice_link())
 --
 --   • Money lives in separate admin-only tables, because RLS works per row:
 --     a column can't be hidden from a role that may read the row.
@@ -836,6 +837,46 @@ alter table public.business_settings
   add column if not exists email_template text not null default
     E'Hi {contact},\n\nPlease find your invoice {number} for the delivery on {date}.\n\nBalance due: {amount}\nPayment: {payment}\n\nView or download the invoice (PDF):\n{link}\n\nThank you for your business,\n{business}'
     check (length(email_template) <= 4000);
+
+-- Short links to invoice PDFs: the app's page i.html#<code> asks
+-- invoice_link(<code>) for the PDF's storage link and opens it. The code is
+-- the invoice number plus 10 random characters, so links can't be guessed.
+-- Removed with the invoice when an admin unlocks it.
+create table if not exists public.invoice_links (
+  code       text primary key check (code ~ '^[0-9]{6}-[0-9]{3,}-[a-z0-9]{10}$'),
+  invoice_id bigint references public.invoices (id) on delete cascade,
+  number     text not null,
+  amount     numeric(12, 2) not null,  -- balance due on the PDF (a changed amount gets a new link)
+  path       text not null,
+  url        text not null check (url ~ '^https://[a-z0-9-]+\.supabase\.co/storage/v1/object/sign/invoice-pdfs/'),
+  expires_at timestamptz not null,
+  created_at timestamptz not null default now(),
+  created_by uuid default auth.uid() references auth.users (id) on delete set null
+);
+create index if not exists invoice_links_number on public.invoice_links (number);
+alter table public.invoice_links enable row level security;
+revoke all on public.invoice_links from anon;
+revoke update, delete, truncate on public.invoice_links from authenticated;
+drop policy if exists "invoice links: admins+bakers read" on public.invoice_links;
+create policy "invoice links: admins+bakers read" on public.invoice_links for select to authenticated
+  using ((select public.app_role()) in ('admin', 'baker'));
+drop policy if exists "invoice links: admins+bakers add" on public.invoice_links;
+create policy "invoice links: admins+bakers add" on public.invoice_links for insert to authenticated
+  with check ((select public.app_role()) in ('admin', 'baker'));
+
+-- For the link page (anyone with the link, no login): the PDF's storage
+-- link for one code, or null if unknown or expired. Reveals nothing else.
+create or replace function public.invoice_link(p_code text)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select l.url from public.invoice_links l where l.code = p_code and l.expires_at > now();
+$$;
+revoke execute on function public.invoice_link(text) from public;
+grant  execute on function public.invoice_link(text) to anon, authenticated;
 
 -- Storage only exists on Supabase (skipped elsewhere, e.g. in the tests)
 do $$

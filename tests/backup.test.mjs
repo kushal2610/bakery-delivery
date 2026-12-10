@@ -61,7 +61,7 @@ const stores = [{ id: 1, name: 'Mum\'s "Provider", Toongabbie', area: 'Toongabbi
   const names = t.files.map(f => f.name);
   ok('one dated folder inside "Bakery backups"', t.root.children.length === 1 && t.root.children[0].name === 'Bakery backups'
     && t.folders.map(f => f.name).join() === 'Bakery backups,Backup 2026-12-01', t.folders.map(f => f.name));
-  ok('one CSV per table (missing table skipped) + README', names.length === 14 && names.includes('order_items.csv')
+  ok('one CSV per table (missing table skipped) + README', names.length === 15 && names.includes('order_items.csv')
     && !names.includes('deliveries.csv') && names.at(-1) === 'README.txt', names);
   const oi = t.files.find(f => f.name === 'order_items.csv').content.trim().split('\r\n');
   ok('all rows across pages (2,345 rows = 3 requests)', oi.length === 2346 && oi[0] === 'delivery_date,store_id,product_id,qty'
@@ -75,7 +75,7 @@ const stores = [{ id: 1, name: 'Mum\'s "Provider", Toongabbie', area: 'Toongabbi
   ok('secret key sent as apikey only (new-style key)', t.calls.every(c => c.headers.apikey === 'sb_secret_test' && !c.headers.Authorization));
   ok('summary email to the script owner', t.mails.length === 1 && t.mails[0].to === 'owner@example.com'
     && /order_items: 2345 rows/.test(t.mails[0].body) && /deliveries: not in this database/.test(t.mails[0].body), t.mails[0]);
-  ok('README lists the restore order', /Import data from CSV/.test(t.files.at(-1).content) && summary.length === 14);
+  ok('README lists the restore order', /Import data from CSV/.test(t.files.at(-1).content) && summary.length === 15);
   t.ctx.backupNow();
   ok('next backup goes into the same "Bakery backups" folder', t.root.children.length === 1 && t.root.children[0].children.length === 2);
 }

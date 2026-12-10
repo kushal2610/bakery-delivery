@@ -34,6 +34,7 @@ const BACKUP_TABLES = [
   ['invoice_credits', 'id'],
   ['customer_payments', 'id'],
   ['opening_balances', 'store_id'],
+  ['invoice_links', 'code'],
 ];
 const BACKUP_FOLDER = 'Bakery backups';
 const PAGE_SIZE = 1000;  // rows per request (Supabase's usual maximum)

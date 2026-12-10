@@ -33,10 +33,28 @@ writeFileSync(join(out, 'unconfigured.html'),
   setConfig(mocked, 'https://YOUR-PROJECT-REF.supabase.co', 'YOUR-ANON-OR-PUBLISHABLE-KEY'));
 for (const f of ['mock_supabase.js', 'tests.js']) copyFileSync(join(here, f), join(out, f));
 for (const f of ['gj06-logo.png', 'invoicing.js']) copyFileSync(join(root, f), join(out, f));
+// The short-link page must use the same Supabase project as the app
+const linkPage = readFileSync(join(root, 'i.html'), 'utf8');
+const cfg = page => ['SUPABASE_URL', 'SUPABASE_ANON_KEY'].map(k => page.match(new RegExp(`const ${k}\\s*=\\s*'([^']*)'`))?.[1]);
+const sameConfig = JSON.stringify(cfg(linkPage)) === JSON.stringify(cfg(app)) && !!cfg(app)[0];
+// Served below with a fake Supabase at /sb that knows one link code
+const LINK_OK = '261211-004-abcdefghij', LINK_PDF = '/sb/storage/v1/object/sign/invoice-pdfs/2026-12/x.pdf?token=1';
+let linkCalls = [];
 // Serve out/ over http (like the real site; file:// pages can't load the logo)
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.png': 'image/png' };
 const server = createServer((req, res) => {
-  const name = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/+/, '');
+  const path = new URL(req.url, 'http://x').pathname;
+  if (path === '/sb/rest/v1/rpc/invoice_link' && req.method === 'POST') {
+    let body = '';
+    req.on('data', c => body += c).on('end', () => {
+      const code = JSON.parse(body).p_code;
+      linkCalls.push({ code, apikey: req.headers.apikey });
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(code === LINK_OK ? site + LINK_PDF : null));
+    });
+    return;
+  }
+  if (path.startsWith('/sb/storage/')) { res.writeHead(200, { 'Content-Type': 'text/plain' }).end('the invoice PDF'); return; }
+  const name = decodeURIComponent(path).replace(/^\/+/, '');
   if (!/^[\w.-]+$/.test(name)) { res.writeHead(404).end(); return; }
   try {
     const body = readFileSync(join(out, name));
@@ -45,6 +63,10 @@ const server = createServer((req, res) => {
 });
 await new Promise(r => server.listen(0, '127.0.0.1', r));
 const site = `http://127.0.0.1:${server.address().port}`;
+// i.html checks the PDF link starts with its Supabase URL (any https *.supabase.co in real use)
+writeFileSync(join(out, 'i.html'), linkPage
+  .replace(/const SUPABASE_URL\s*=\s*'[^']*';/, `const SUPABASE_URL = '${site}/sb';`)
+  .replace(/const SUPABASE_ANON_KEY\s*=\s*'[^']*';/, `const SUPABASE_ANON_KEY = 'link-test-key';`));
 
 
 // ── drive Chrome ──
@@ -94,6 +116,23 @@ await navigate(site + '/unconfigured.html');
 await sleep(1200);
 const setup = await evaluate(`[document.getElementById('loginScreen').hidden, document.getElementById('loginError').textContent, document.getElementById('loginBtn').disabled]`);
 report((setup[0] === false && /Setup needed/.test(setup[1]) && setup[2] === true ? 'PASS' : 'FAIL') + ' unconfigured: setup message, sign-in disabled');
+
+// 1b. The short invoice link page (i.html)
+report(`${sameConfig ? 'PASS' : 'FAIL'} i.html uses the same Supabase URL and key as index.html`);
+await navigate(`${site}/i.html#${LINK_OK}`);
+await sleep(1500);
+const opened = await evaluate('location.href');
+report(`${opened === site + LINK_PDF && linkCalls[0]?.code === LINK_OK && linkCalls[0]?.apikey === 'link-test-key' ? 'PASS' : 'FAIL'} link page: opens the invoice PDF${opened === site + LINK_PDF ? '' : '  ' + opened}`);
+await navigate(`${site}/i.html#261211-004-zzzzzzzzzz`);
+await sleep(1000);
+const expired = await evaluate(`[document.getElementById('title').textContent, document.getElementById('msg').textContent, location.pathname]`);
+report(`${expired[0] === 'Invoice 261211-004' && /expired/.test(expired[1]) && expired[2] === '/i.html' ? 'PASS' : 'FAIL'} link page: unknown or expired code says so${expired[0] === 'Invoice 261211-004' ? '' : '  ' + JSON.stringify(expired)}`);
+linkCalls = [];
+await navigate(`${site}/i.html?261211`);  // (a new page: a #-only change wouldn't reload)
+await sleep(600);
+const partial = await evaluate(`document.getElementById('title').textContent`);
+report(`${partial === 'Link not complete' && !linkCalls.length ? 'PASS' : 'FAIL'} link page: a cut-off link asks nothing of the database`);
+await shot('link-expired.png');
 
 // 2. The suite
 await navigate(site + '/app.html');

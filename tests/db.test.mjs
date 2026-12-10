@@ -356,5 +356,27 @@ ok('default templates (baker can read them)', /\{link\}/.test(tpl.whatsapp_templ
 ok('only admins edit templates', (await as(db, 'baker', `update public.business_settings set email_subject = 'x' returning id`)).rows?.length === 0
   && !(await as(db, 'admin', `update public.business_settings set email_subject = 'Your invoice {number}'`)).error);
 
+// Short invoice links: i.html#<code> -> invoice_link(<code>), no login
+const pdfUrl = 'https://abc.supabase.co/storage/v1/object/sign/invoice-pdfs/2026-12/x.pdf?token=t';
+const addLink = (who, code, url = pdfUrl, exp = `now() + interval '60 days'`) => as(db, who,
+  `insert into public.invoice_links (code, invoice_id, number, amount, path, url, expires_at)
+   values ($1, $2, $3, 10, 'p.pdf', $4, ${exp})`, [code, i8.id, i8.number, url]);
+const goodCode = `${i8.number}-abcdefghij`;
+ok('baker makes an invoice link', !(await addLink('baker', goodCode)).error);
+ok('driver and visitors cannot make links', !!(await addLink('driver', `${i8.number}-bbbbbbbbbb`)).error
+  && !!(await addLink(null, `${i8.number}-cccccccccc`)).error);
+ok('a link code is the invoice number + 10 characters', !!(await addLink('admin', `${i8.number}-short`)).error);
+ok('a link can only point to this kind of storage link', !!(await addLink('admin', `${i8.number}-dddddddddd`, 'https://evil.example/x.pdf')).error);
+ok('visitors cannot list links', !!(await as(db, null, 'select * from public.invoice_links')).error);
+ok('visitor with the code gets the PDF link', (await as(db, null, 'select public.invoice_link($1) u', [goodCode])).rows?.[0]?.u === pdfUrl);
+ok('a wrong code gets nothing', (await as(db, null, 'select public.invoice_link($1) u', [`${i8.number}-zzzzzzzzzz`])).rows?.[0]?.u === null);
+await addLink('admin', `${i8.number}-eeeeeeeeee`, pdfUrl, `now() - interval '1 minute'`);
+ok('an expired link gets nothing', (await as(db, null, 'select public.invoice_link($1) u', [`${i8.number}-eeeeeeeeee`])).rows?.[0]?.u === null);
+ok('nobody can change a link', (await as(db, 'admin', `update public.invoice_links set url = url returning code`)).error
+  || (await as(db, 'admin', `update public.invoice_links set url = url returning code`)).rows?.length === 0);
+await as(db, 'admin', 'select public.unlock_invoice($1)', [i8.id]);
+ok('unlocking the invoice removes its links', (await as(db, null, 'select public.invoice_link($1) u', [goodCode])).rows?.[0]?.u === null
+  && Number((await db.query('select count(*) n from public.invoice_links')).rows[0].n) === 0);
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
