@@ -317,6 +317,19 @@
           db.invoices.filter(i => args.p_ids.includes(i.id) && !i.sent_at).forEach(i => { i.sent_at = new Date().toISOString(); });
           return { data: null, error: null };
         }
+        if (name === 'delete_invoice') {
+          if (me !== 'admin') return { data: null, error: { code: '42501', message: 'Only admins can delete an invoice' } };
+          const { p_store: st, p_date: d } = args;
+          if (db.customer_payments.some(p => p.store_id === st && p.invoice_date === d))
+            return { data: null, error: { code: 'P0001', message: 'A payment is marked for this invoice: delete that payment first' } };
+          const ids = db.invoices.filter(i => i.store_id === st && i.delivery_date === d).map(i => i.id);
+          db.invoices = db.invoices.filter(i => !ids.includes(i.id));
+          db.invoice_lines = db.invoice_lines.filter(l => !ids.includes(l.invoice_id));
+          db.invoice_links = db.invoice_links.filter(l => !ids.includes(l.invoice_id));
+          db.invoice_credits.filter(c => c.store_id === st && c.delivery_date === d).forEach(c => { c.delivery_date = null; });
+          db.order_items.filter(r => r.store_id === st && r.delivery_date === d && r.qty !== 0).forEach(r => { r.qty = 0; emit('order_items', r); });
+          return { data: null, error: null };
+        }
         if (name === 'unlock_invoice') {
           if (me !== 'admin') return { data: null, error: { code: '42501', message: 'Only admins can unlock an invoice' } };
           db.invoices = db.invoices.filter(i => i.id !== args.p_id);

@@ -661,6 +661,29 @@ window.runTests = async function () {
       await openInv();
     }
 
+    // ── Deleting an invoice made by mistake (admin)
+    {
+      const D2 = addDays(D, 2), k = `6|${D2}`;
+      $('invFrom').value = D2; $('invTo').value = D2; await loadInvoicesPage();
+      INV.open = null; toggleInvoice(k);
+      const delBtn = () => [...document.querySelectorAll('#invList .inv-detail .inv-actions button')].find(b => /Delete/.test(text(b)));
+      ok('detail: 🗑 Delete for the admin', !!delBtn() && !!invRow(k)?.inv);
+      confirmAnswer = false;
+      await deleteInvoice(k);
+      confirmAnswer = true;
+      ok('Delete asks first: cancelled, nothing changes', !!M.db.invoices.find(i => i.store_id === 6 && i.delivery_date === D2));
+      M.db.customer_payments.push({ id: 900, store_id: 6, paid_on: D, amount: 1, method: 'cash', reference: '', invoice_date: D2 });
+      await deleteInvoice(k);
+      ok('a payment marked for it: not deleted, says why', /delete that payment first/.test(toast())
+        && !!M.db.invoices.find(i => i.store_id === 6 && i.delivery_date === D2), toast());
+      M.db.customer_payments.splice(M.db.customer_payments.findIndex(p => p.id === 900), 1);
+      await deleteInvoice(k);
+      ok('deleted: invoice and its order gone, off the list', !M.db.invoices.find(i => i.store_id === 6 && i.delivery_date === D2)
+        && M.db.order_items.filter(r => r.store_id === 6 && r.delivery_date === D2).every(r => r.qty === 0)
+        && !invRow(k) && !document.querySelector(`#invList [data-key="${k}"]`) && /deleted/.test(toast()), toast());
+      await openInv();
+    }
+
     // ── routes still work
     showPage('stores');
     openEditStore(4); pickFormRoute(2); await saveStore();
@@ -698,6 +721,8 @@ window.runTests = async function () {
     await addCredit(`7|${D}`);
     ok('baker gives a credit', M.db.invoice_credits.length === 2 && M.db.invoice_credits[1].updated_by === 'u-baker');
     ok('baker: no template editor', $('invTemplates').hidden);
+    INV.open = null; toggleInvoice(INV.rows[0].key);
+    ok('baker: no Delete on invoices', ![...document.querySelectorAll('#invList .inv-detail button')].some(x => /Delete/.test(text(x))));
     ok('baker: no ＋ new invoice button', $('newInvBtn').hidden && getComputedStyle($('newInvBtn')).display === 'none');
     M.db.invoice_links.length = 0;
     await sendInvoice(`3|${D}`, 'whatsapp');

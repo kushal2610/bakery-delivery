@@ -1263,6 +1263,7 @@ function invoiceDetail(x) {
       ${isAdmin() && (x.payStatus === 'unpaid' || x.payStatus === 'part')
         ? `<button class="inv-btn" onclick="markInvoicePaid('${x.key}')">✓ Mark paid</button>` : ''}
       ${isAdmin() && x.inv ? `<button class="inv-btn" onclick="unlockInvoice('${x.key}')">🔓 Unlock</button>` : ''}
+      ${isAdmin() && (x.live != null || x.inv) ? `<button class="inv-btn inv-del" onclick="deleteInvoice('${x.key}')">🗑 Delete</button>` : ''}
     </div>
   </div>`;
 }
@@ -1330,6 +1331,25 @@ async function unlockInvoice(key) {
   if (!res.ok) return;
   showToast(`Invoice ${x.no} unlocked`);
   await loadInvoicesPage();
+}
+
+// Admin: delete an invoice made by mistake, with its order for that day
+async function deleteInvoice(key) {
+  const x = invRow(key);
+  if (!x || INV.busy) return;
+  const sent = x.inv?.sent_at ? '\n\n⚠️ It was already sent to the store.' : '';
+  const credits = x.credits.some(c => !c.waiting) ? '\nCredits that came off it go back to waiting for the store\'s next invoice.' : '';
+  if (!confirm(`Delete invoice ${x.no} for ${x.store.name} (${dayLabel(x.date)})?\n\n`
+    + `Its order for that day is removed too (quantities set to 0).${credits}${sent}`)) return;
+  INV.busy = true;
+  try {
+    const res = await dbCall(sb.rpc('delete_invoice', { p_store: x.storeId, p_date: x.date }));
+    if (!res.ok) return;
+    if (INV.open === key) INV.open = null;
+    showToast(`Invoice ${x.no} deleted`);
+    if (x.date === currentDate) await reloadDay();
+    await loadInvoicesPage();
+  } finally { INV.busy = false; }
 }
 
 // PDF of some Invoices-tab rows (issued first if tracked); 'save' or 'print'

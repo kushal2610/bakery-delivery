@@ -402,5 +402,24 @@ await as(db, 'admin', 'select public.unlock_invoice($1)', [i8.id]);
 ok('unlocking the invoice removes its links', (await as(db, null, 'select public.invoice_link($1) u', [goodCode])).rows?.[0]?.u === null
   && Number((await db.query('select count(*) n from public.invoice_links')).rows[0].n) === 0);
 
+// Deleting an invoice made by mistake (admin)
+await as(db, 'admin', 'select * from public.issue_invoices($1, array[8]::bigint[])', [today]);
+await db.query(`insert into public.invoice_credits (store_id, delivery_date, amount, reason) values (8, $1, 2, 'came off it')`, [today]);
+const del = (who, s = 8, d = today) => as(db, who, 'select public.delete_invoice($1, $2)', [s, d]);
+const n8 = async q => Number((await db.query(q, [today])).rows[0].n);
+ok('baker and driver cannot delete an invoice', /Only admins/.test((await del('baker')).error || '') && /Only admins/.test((await del('driver')).error || ''));
+const mp = await as(db, 'admin', addMarked, [8, today, 5, today]);
+ok('a payment marked for it: delete refused', /delete that payment first/.test((await del('admin')).error || '')
+  && await n8('select count(*) n from public.invoices where store_id = 8 and delivery_date = $1') === 1);
+await as(db, 'admin', 'delete from public.customer_payments where id = $1', [mp.rows[0].id]);
+ok('admin deletes it', !(await del('admin')).error);
+ok('deleted: invoice gone, its order back to 0, its credit waiting again',
+  await n8('select count(*) n from public.invoices where store_id = 8 and delivery_date = $1') === 0
+  && await n8('select count(*) n from public.order_items where store_id = 8 and delivery_date = $1 and qty > 0') === 0
+  && await n8(`select count(*) n from public.invoice_credits where store_id = 8 and reason = 'came off it' and delivery_date is null and $1::date is not null`) === 1);
+ok('it does not come back when invoices are saved again',
+  (await as(db, 'admin', 'select * from public.issue_invoices($1, array[8]::bigint[])', [today])).rows.length === 0);
+await db.query(`delete from public.invoice_credits where reason = 'came off it'`);
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

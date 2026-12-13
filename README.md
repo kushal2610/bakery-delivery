@@ -154,6 +154,12 @@ date and page numbers.
   invoice is flagged **Order changed** and still prints as saved. Fix it with
   a credit, or (admin) **Unlock** it so it follows the order again until it's
   next printed. Route → Print invoices also warns before printing these.
+- **Delete** (admin): open an invoice made by mistake and tap **🗑 Delete**.
+  It removes the invoice and that store's order for the day (quantities back
+  to 0), so it doesn't come back as Not issued. Credits that came off it go
+  back to waiting for the store's next invoice. If a payment is ticked off
+  against it, delete that payment in Customers first. A PDF already sent or
+  copied to Google Drive isn't removed.
 - **Credits** (admin and baker): open the invoice the credit is for, type the
   amount and a reason (e.g. "2 packs returned") and tap **Give credit**. The
   credit comes off the store's **next invoice that isn't printed or sent

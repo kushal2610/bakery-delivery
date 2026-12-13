@@ -19,7 +19,7 @@
 --     business details (invoices)   edit    view    view
 --     production (what was baked)   edit    edit     -
 --     store routes (1 = MWF, 2 = TTS) edit  view    view
---     saved invoices                view    view    view   (saved by issue_invoices(); admin/baker mark sent)
+--     saved invoices                view    view    view   (saved by issue_invoices(); admin/baker mark sent; admin deletes)
 --     invoice credits               edit    add     view   (off the next unprinted invoice; only admins remove)
 --     customer payments, balances   edit     -       -     (invoice_balances(), store_accounts())
 --     message templates             edit    view    view   (business_settings)
@@ -610,6 +610,30 @@ begin
 end;
 $$;
 
+-- Admin: delete an invoice made by mistake, in one go: the saved invoice (its
+-- lines and links), and its order for that day (quantities back to 0, so it
+-- doesn't come back as "not issued"). Credits that came off it go back to
+-- waiting for the store's next invoice. Refused while a payment is ticked off
+-- against it (delete that payment first).
+create or replace function public.delete_invoice(p_store bigint, p_date date)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if not public.is_admin() then
+    raise exception 'Only admins can delete an invoice' using errcode = '42501';
+  end if;
+  if exists (select 1 from public.customer_payments cp where cp.store_id = p_store and cp.invoice_date = p_date) then
+    raise exception 'A payment is marked for this invoice: delete that payment first' using errcode = 'P0001';
+  end if;
+  delete from public.invoices where store_id = p_store and delivery_date = p_date;
+  update public.invoice_credits set delivery_date = null where store_id = p_store and delivery_date = p_date;
+  update public.order_items set qty = 0 where store_id = p_store and delivery_date = p_date and qty <> 0;
+end;
+$$;
+
 -- Order value per store and day (before charges), for invoices not issued
 -- yet and to spot orders changed after their invoice was issued
 create or replace function public.store_day_totals(p_from date, p_to date)
@@ -662,6 +686,8 @@ revoke execute on function public.issue_invoices(date, bigint[]) from public, an
 grant  execute on function public.issue_invoices(date, bigint[]) to authenticated;
 revoke execute on function public.unlock_invoice(bigint) from public, anon;
 grant  execute on function public.unlock_invoice(bigint) to authenticated;
+revoke execute on function public.delete_invoice(bigint, date) from public, anon;
+grant  execute on function public.delete_invoice(bigint, date) to authenticated;
 revoke execute on function public.store_day_totals(date, date) from public, anon;
 grant  execute on function public.store_day_totals(date, date) to authenticated;
 
