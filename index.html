@@ -723,6 +723,10 @@
   .ni-name small { display: block; font-size: 12px; font-weight: 500; color: var(--muted); }
   .ni-sums > div { display: flex; justify-content: space-between; font-size: 14px; color: var(--muted); padding: 2px 0; }
   .ni-sums .ni-total { font-size: 16px; font-weight: 700; color: var(--brown); }
+  .ni-charge-ctl { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+  .ni-charge-ctl input { width: 84px; padding: 8px; border: 1.5px solid var(--border); border-radius: 10px;
+    font-size: 16px; text-align: right; background: #fff; color: var(--brown); }
+  .ni-charge-ctl input.changed { border-color: var(--brown); font-weight: 700; }
   .ni-note { padding: 8px 10px; border-radius: 10px; background: #FFF8E6; color: #7a5b12; font-size: 13px; }
   .ni-note[hidden] { display: none; }
   .ni-actions { display: flex; gap: 8px; }
@@ -868,6 +872,7 @@
     <label class="ni-field">Delivery date <input type="date" id="niDate" onchange="loadNewInvoice()"></label>
     <div class="ni-note" id="niNote" hidden></div>
     <div id="niProducts"></div>
+    <div id="niCharges"></div>
     <div class="ni-sums" id="niSums"></div>
     <div class="ni-actions">
       <button class="route-btn" onclick="closeNewInvoice()">Cancel</button>

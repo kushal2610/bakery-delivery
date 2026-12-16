@@ -1420,7 +1420,9 @@ function clearInvoiceSearch() {
 // ＋ on the Invoices tab: choose a store, a date and quantities. Saves that
 // store's order for the day (an existing order is shown and changed), then
 // saves its invoice, ready to send. A saved (locked) invoice isn't changed.
-const NEWINV = { seq: 0, qty: {}, price: {}, existing: new Set(), locked: null, busy: false };
+// charge: freight / fuel levy typed in for this invoice (null = the standard charge)
+const NEWINV = { seq: 0, qty: {}, price: {}, existing: new Set(), locked: null, busy: false, charge: { freight: null, fuel: null } };
+const NI_CHARGES = [['freight', 'Freight'], ['fuel', 'Fuel levy']];
 
 function openNewInvoice() {
   if (!isAdmin()) return;
@@ -1444,7 +1446,7 @@ function closeNewInvoice() {
 async function loadNewInvoice() {
   const storeId = Number(document.getElementById('niStore').value), date = document.getElementById('niDate').value;
   const seq = ++NEWINV.seq;
-  Object.assign(NEWINV, { qty: {}, price: {}, existing: new Set(), locked: null });
+  Object.assign(NEWINV, { qty: {}, price: {}, existing: new Set(), locked: null, charge: { freight: null, fuel: null } });
   if (storeId && date) {
     const [oi, lp, inv] = await Promise.all([
       sb.from('order_items').select('product_id,qty').eq('delivery_date', date).eq('store_id', storeId),
@@ -1483,8 +1485,30 @@ function renderNewInvoice() {
         <button class="qty-btn" onclick="niChange('${safeText(p.id)}', 1)"${off ? ' disabled' : ''} aria-label="More ${safeText(p.name)}">+</button>
       </div></div>`;
   }).join('');
+  // Freight and fuel levy: the standard charge to start with; change it, or ✕ removes it
+  document.getElementById('niCharges').innerHTML = !storeId ? '' : NI_CHARGES.map(([k, label]) => `<div class="ni-row ni-charge">
+      <span class="ni-name">${label}<small id="niStd-${k}"></small></span>
+      <div class="ni-charge-ctl"><span>$</span>
+        <input type="number" inputmode="decimal" step="0.01" min="0" id="niCh-${k}" oninput="niCharge('${k}', this.value)"
+          onblur="renderNewInvoiceSums()"${off ? ' disabled' : ''} aria-label="${label} ($)">
+        <button class="qty-btn" onclick="niCharge('${k}', '0', true)"${off ? ' disabled' : ''} aria-label="Remove ${label.toLowerCase()}" title="Remove">✕</button>
+      </div></div>`).join('');
   renderNewInvoiceSums();
 }
+
+// Typed charge: empty = back to the standard charge
+function niCharge(k, v, fill) {
+  const n = String(v).trim() === '' ? null : cents(parseFloat(v));
+  NEWINV.charge[k] = n == null || !(n >= 0) ? null : Math.min(n, 99999.99);
+  if (fill) document.getElementById(`niCh-${k}`).value = NEWINV.charge[k].toFixed(2);
+  renderNewInvoiceSums();
+}
+
+// The standard charges for a sub-total (as on every invoice; see chargesFor)
+const standardCharges = subtotal => ({
+  freight: CHARGES.freight_fee > 0 && subtotal < CHARGES.freight_under ? CHARGES.freight_fee : 0,
+  fuel: CHARGES.fuel_levy > 0 ? CHARGES.fuel_levy : 0,
+});
 
 function niChange(pid, delta) {
   niSet(pid, (NEWINV.qty[pid] || 0) + delta);
@@ -1503,13 +1527,24 @@ function newInvoiceTotals() {
   const lines = PRODUCTS.filter(p => NEWINV.qty[p.id] > 0)
     .map(p => ({ p, qty: NEWINV.qty[p.id], price: niPrice(storeId, p.id) }));
   const subtotal = cents(lines.reduce((t, l) => t + l.qty * (l.price || 0), 0));
-  const charges = lines.length ? chargesFor(subtotal) : [];
-  return { lines, subtotal, charges, total: cents(charges.reduce((t, c) => t + c.amount, subtotal)) };
+  const std = standardCharges(subtotal);
+  const ch = { freight: NEWINV.charge.freight ?? std.freight, fuel: NEWINV.charge.fuel ?? std.fuel };
+  const custom = NEWINV.charge.freight != null || NEWINV.charge.fuel != null;
+  const charges = !lines.length ? [] : NI_CHARGES.filter(([k]) => ch[k] > 0).map(([k, label]) => ({ label, amount: ch[k] }));
+  return { lines, subtotal, std, ch, custom, charges, total: cents(charges.reduce((t, c) => t + c.amount, subtotal)) };
 }
 
 function renderNewInvoiceSums() {
-  const { lines, subtotal, charges, total } = newInvoiceTotals();
+  const { lines, subtotal, charges, total, std } = newInvoiceTotals();
   const unpriced = lines.filter(l => l.price == null).length;
+  NI_CHARGES.forEach(([k]) => {
+    const input = document.getElementById(`niCh-${k}`), hint = document.getElementById(`niStd-${k}`);
+    if (!input) return;
+    const own = NEWINV.charge[k] != null;
+    if (!own && document.activeElement !== input) input.value = std[k].toFixed(2);
+    hint.textContent = own ? `changed · standard ${money(std[k])}` : 'standard';
+    input.classList.toggle('changed', own);
+  });
   document.getElementById('niSums').innerHTML = lines.length ? `<div><span>Sub-total</span><span>${money(subtotal)}</span></div>
     ${charges.map(c => `<div><span>${safeText(c.label)}</span><span>${money(c.amount)}</span></div>`).join('')}
     <div class="ni-total"><span>Total</span><span>${money(total)}</span></div>
@@ -1523,7 +1558,7 @@ async function createInvoice() {
   if (!storeId) { showToast('Choose a store'); return; }
   if (!date) { showToast('Choose the delivery date'); return; }
   if (NEWINV.locked || NEWINV.busy) return;
-  const { lines } = newInvoiceTotals();
+  const { lines, ch, custom } = newInvoiceTotals();
   if (!lines.length) { showToast('Add at least one product'); return; }
   if (!unpricedConfirm(lines.filter(l => l.price == null).length)) return;
   NEWINV.busy = true;
@@ -1537,15 +1572,25 @@ async function createInvoice() {
     if (date === currentDate) await reloadDay();
     // The invoice: saved now if tracking has started on that date
     await loadAccountsStart();
-    const recs = await invoiceRecs([{ storeId, date }], true);
+    let recs = await invoiceRecs([{ storeId, date }], true);
     const rec = recs[0];
+    // Freight / fuel levy changed in the form: set on the saved invoice
+    let chargesFailed = false;
+    if (rec?.invoiceId && custom) {
+      const { error } = await sb.rpc('set_invoice_charges', { p_id: rec.invoiceId, p_freight: ch.freight, p_fuel_levy: ch.fuel });
+      if (error) { chargesFailed = true; console.warn('Charges not changed:', error.message); }
+      else recs = await invoiceRecs([{ storeId, date }], false);
+    }
     closeNewInvoice();
     if (rec?.invoiceId) {
       const biz = await loadBusiness();
       if (biz) archiveInvoices(recs, biz);  // its PDF for Google Drive
     }
-    showToast(rec?.invoiceId ? `Invoice ${rec.no} created for ${store.name} ✓ Send it with 💬 or ✉️`
-      : `Order saved for ${store.name} ✓ (invoices before ${ACCOUNTS_START ? auDate(ACCOUNTS_START) : 'the tracking start'} aren't saved)`);
+    showToast(!rec?.invoiceId
+      ? `Order saved for ${store.name} ✓ (invoices before ${ACCOUNTS_START ? auDate(ACCOUNTS_START) : 'the tracking start'} aren't saved${
+        custom ? ', so the charges typed in weren\'t kept' : ''})`
+      : chargesFailed ? `⚠️ Invoice ${rec.no} created, but its freight / fuel levy couldn't be changed (re-run supabase/schema.sql?)`
+      : `Invoice ${rec.no} created for ${store.name} ✓ Send it with 💬 or ✉️`);
     // Show it in the list, opened
     if (!(INV.from <= date && date <= INV.to)) {
       document.getElementById('invFrom').value = date;

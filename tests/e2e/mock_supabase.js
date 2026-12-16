@@ -317,6 +317,15 @@
           db.invoices.filter(i => args.p_ids.includes(i.id) && !i.sent_at).forEach(i => { i.sent_at = new Date().toISOString(); });
           return { data: null, error: null };
         }
+        if (name === 'set_invoice_charges') {
+          if (me !== 'admin') return { data: null, error: { code: '42501', message: 'Only admins can change invoice charges' } };
+          const inv = db.invoices.find(i => i.id === args.p_id);
+          const f = Number(args.p_freight), l = Number(args.p_fuel_levy);
+          if (!(f >= 0 && l >= 0 && f < 100000 && l < 100000)) return { data: null, error: { code: '22023', message: 'Charges must be between $0 and $99,999.99' } };
+          if (!inv) return { data: null, error: { code: 'P0002', message: 'Invoice not found' } };
+          Object.assign(inv, { freight: cents(f), fuel_levy: cents(l), total: cents(Number(inv.subtotal) + cents(f) + cents(l)) });
+          return { data: null, error: null };
+        }
         if (name === 'delete_invoice') {
           if (me !== 'admin') return { data: null, error: { code: '42501', message: 'Only admins can delete an invoice' } };
           const { p_store: st, p_date: d } = args;

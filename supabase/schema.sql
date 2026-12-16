@@ -19,7 +19,7 @@
 --     business details (invoices)   edit    view    view
 --     production (what was baked)   edit    edit     -
 --     store routes (1 = MWF, 2 = TTS) edit  view    view
---     saved invoices                view    view    view   (saved by issue_invoices(); admin/baker mark sent; admin deletes)
+--     saved invoices                view    view    view   (saved by issue_invoices(); admin/baker mark sent; admin deletes, edits charges)
 --     invoice credits               edit    add     view   (off the next unprinted invoice; only admins remove)
 --     customer payments, balances   edit     -       -     (invoice_balances(), store_accounts())
 --     message templates             edit    view    view   (business_settings)
@@ -634,6 +634,32 @@ begin
 end;
 $$;
 
+-- Admin: change or remove (0) the freight and fuel levy on one saved
+-- invoice, e.g. when creating it on the go. The total follows.
+create or replace function public.set_invoice_charges(p_id bigint, p_freight numeric, p_fuel_levy numeric)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if not public.is_admin() then
+    raise exception 'Only admins can change invoice charges' using errcode = '42501';
+  end if;
+  if p_freight is null or p_fuel_levy is null or p_freight < 0 or p_fuel_levy < 0
+     or p_freight >= 100000 or p_fuel_levy >= 100000 then
+    raise exception 'Charges must be between $0 and $99,999.99' using errcode = '22023';
+  end if;
+  update public.invoices
+     set freight = round(p_freight, 2), fuel_levy = round(p_fuel_levy, 2),
+         total = subtotal + round(p_freight, 2) + round(p_fuel_levy, 2)
+   where id = p_id;
+  if not found then
+    raise exception 'Invoice not found' using errcode = 'P0002';
+  end if;
+end;
+$$;
+
 -- Order value per store and day (before charges), for invoices not issued
 -- yet and to spot orders changed after their invoice was issued
 create or replace function public.store_day_totals(p_from date, p_to date)
@@ -688,6 +714,8 @@ revoke execute on function public.unlock_invoice(bigint) from public, anon;
 grant  execute on function public.unlock_invoice(bigint) to authenticated;
 revoke execute on function public.delete_invoice(bigint, date) from public, anon;
 grant  execute on function public.delete_invoice(bigint, date) to authenticated;
+revoke execute on function public.set_invoice_charges(bigint, numeric, numeric) from public, anon;
+grant  execute on function public.set_invoice_charges(bigint, numeric, numeric) to authenticated;
 revoke execute on function public.store_day_totals(date, date) from public, anon;
 grant  execute on function public.store_day_totals(date, date) to authenticated;
 

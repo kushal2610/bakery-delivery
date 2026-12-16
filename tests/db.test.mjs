@@ -421,5 +421,17 @@ ok('it does not come back when invoices are saved again',
   (await as(db, 'admin', 'select * from public.issue_invoices($1, array[8]::bigint[])', [today])).rows.length === 0);
 await db.query(`delete from public.invoice_credits where reason = 'came off it'`);
 
+// Changing or removing freight / fuel levy on one invoice (admin)
+await as(db, 'admin', upQty, [today, 8, 1, 2]);
+const inv8 = (await as(db, 'admin', 'select id::int, subtotal::float8 s from public.issue_invoices($1, array[8]::bigint[])', [today])).rows[0];
+const setCh = (who, f, l, id = inv8.id) => as(db, who, 'select public.set_invoice_charges($1, $2, $3)', [id, f, l]);
+const ch8 = async () => (await db.query('select freight::float8 f, fuel_levy::float8 l, total::float8 t from public.invoices where id = $1', [inv8.id])).rows[0];
+ok('baker cannot change invoice charges', /Only admins/.test((await setCh('baker', 0, 0)).error || ''));
+ok('admin removes freight, changes fuel levy: total follows', !(await setCh('admin', 0, 1.5)).error
+  && JSON.stringify(await ch8()) === JSON.stringify({ f: 0, l: 1.5, t: inv8.s + 1.5 }), await ch8());
+ok('negative charges refused; unknown invoice refused', !!(await setCh('admin', -1, 0)).error && !!(await setCh('admin', 1, 1, 999999)).error
+  && (await ch8()).l === 1.5);
+await as(db, 'admin', 'select public.delete_invoice($1, $2)', [8, today]);
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

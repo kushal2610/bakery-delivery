@@ -684,6 +684,44 @@ window.runTests = async function () {
       await openInv();
     }
 
+    // ── New invoice: change or remove freight / fuel levy
+    {
+      const keepCh = { ...M.db.business_settings[0] };
+      Object.assign(M.db.business_settings[0], { fuel_levy: 2, freight_fee: 5, freight_under: 50 });
+      await refreshCatalog();
+      const D4 = addDays(D, 4), p0 = PRODUCTS[0].id, pr = effectivePrice(9, p0);
+      const pick = async (store, date) => { $('niStore').value = String(store); $('niDate').value = date; await loadNewInvoice(); };
+      openNewInvoice();
+      await pick(9, D4);
+      niSet(p0, 2);
+      ok('form: freight and fuel levy start at the standard charges', $('niCh-freight').value === '5.00' && $('niCh-fuel').value === '2.00'
+        && $('niStd-freight').textContent === 'standard'
+        && text($('niSums').querySelector('.ni-total')) === `Total${money(cents(2 * pr + 7))}`, [$('niCh-freight').value, text($('niSums'))]);
+      niCharge('freight', '0', true);
+      $('niCh-fuel').value = '1.25'; niCharge('fuel', '1.25');
+      ok('✕ removes freight, typing changes the fuel levy; total follows', $('niCh-freight').value === '0.00'
+        && /changed · standard \$5\.00/.test($('niStd-freight').textContent) && !/Freight/.test(text($('niSums')))
+        && text($('niSums').querySelector('.ni-total')) === `Total${money(cents(2 * pr + 1.25))}`, text($('niSums')));
+      $('niCh-fuel').value = ''; niCharge('fuel', ''); $('niCh-fuel').blur(); renderNewInvoiceSums();
+      ok('emptying a charge puts the standard one back', NEWINV.charge.fuel === null && $('niCh-fuel').value === '2.00');
+      $('niCh-fuel').value = '1.25'; niCharge('fuel', '1.25');
+      await createInvoice();
+      const inv9 = M.db.invoices.find(i => i.store_id === 9 && i.delivery_date === D4);
+      ok('Create: the invoice has the charges typed in', !!inv9 && inv9.freight === 0 && inv9.fuel_levy === 1.25
+        && inv9.total === cents(inv9.subtotal + 1.25) && /created/.test(toast()), [inv9, toast()]);
+      ok('Create: the list shows the new total', invRow(`9|${D4}`)?.total === inv9.total, invRow(`9|${D4}`));
+      // untouched: standard charges, nothing changed afterwards
+      openNewInvoice();
+      await pick(10, D4);
+      niSet(p0, 1);
+      await createInvoice();
+      const inv10 = M.db.invoices.find(i => i.store_id === 10 && i.delivery_date === D4);
+      ok('charges left alone: the standard ones', inv10?.freight === 5 && inv10?.fuel_levy === 2, inv10);
+      Object.assign(M.db.business_settings[0], { fuel_levy: keepCh.fuel_levy, freight_fee: keepCh.freight_fee, freight_under: keepCh.freight_under });
+      await refreshCatalog();
+      await openInv();
+    }
+
     // ── routes still work
     showPage('stores');
     openEditStore(4); pickFormRoute(2); await saveStore();

@@ -186,6 +186,11 @@ date and page numbers.
   opens in the list ready for 💬 / ✉️. Prices are the store's own prices, or
   the ones already saved with the order. If the invoice for that store and day
   is already saved, the form says so: give a credit, or unlock it first.
+  **Freight** and **Fuel levy** start at your standard charges. Type a
+  different amount, or tap ✕ to remove one (empty puts the standard charge
+  back). The total updates as you go, and the saved invoice keeps those
+  charges. Unlocking it later puts the standard charges back when it's next
+  saved.
   Before the tracking start date only the order is saved.
 
 ### Payments and balances (admin)
