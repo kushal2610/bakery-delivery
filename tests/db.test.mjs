@@ -433,5 +433,21 @@ ok('negative charges refused; unknown invoice refused', !!(await setCh('admin', 
   && (await ch8()).l === 1.5);
 await as(db, 'admin', 'select public.delete_invoice($1, $2)', [8, today]);
 
+// A store's own freight / fuel levy (empty = standard, 0 = none)
+const chargesOf = async () => {
+  await as(db, 'admin', upQty, [today, 8, 1, 1]);
+  const r = (await as(db, 'admin', 'select freight::float8 f, fuel_levy::float8 l, (total - subtotal)::float8 x from public.issue_invoices($1, array[8]::bigint[])', [today])).rows[0];
+  await as(db, 'admin', 'select public.delete_invoice($1, $2)', [8, today]);
+  return r;
+};
+await db.query('update public.business_settings set freight_fee = 5, freight_under = 50, fuel_levy = 2');
+ok('store with no own charges: the standard ones', JSON.stringify(await chargesOf()) === JSON.stringify({ f: 5, l: 2, x: 7 }));
+ok('admin sets a store\'s own charges', !(await as(db, 'admin', 'update public.stores set freight_fee = 3, fuel_levy = 0 where id = 8')).error);
+ok('own freight $3, fuel levy off: used when its invoice is saved', JSON.stringify(await chargesOf()) === JSON.stringify({ f: 3, l: 0, x: 3 }));
+ok('own charges can\'t be negative', !!(await as(db, 'admin', 'update public.stores set freight_fee = -1 where id = 8')).error);
+ok('baker cannot change a store\'s charges', (await as(db, 'baker', 'update public.stores set fuel_levy = 9 where id = 8 returning id')).rows?.length !== 1);
+await db.query('update public.stores set freight_fee = null, fuel_levy = null where id = 8');
+await db.query('update public.business_settings set fuel_levy = 0');
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

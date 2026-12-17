@@ -564,6 +564,23 @@
     text-transform: uppercase; letter-spacing: 0.5px; display: block; margin-bottom: 5px;
   }
   #productModal > div, #storeModal > div { max-height: 92vh; overflow-y: auto; }
+  /* Freight / fuel levy: on-off switch + amount (store form and an invoice's charges) */
+  .store-charges { display: flex; flex-direction: column; gap: 6px; }
+  .sc-row { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 6px 10px; border: 1.5px solid var(--border); border-radius: 12px; background: #fff; }
+  .sc-row.off { background: var(--cream); }
+  .sc-row.off .sc-amt { opacity: 0.4; }
+  .sc-toggle { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 600; color: var(--brown); cursor: pointer; }
+  .sc-toggle input { appearance: none; -webkit-appearance: none; width: 42px; height: 24px; border-radius: 12px;
+    background: var(--border); position: relative; cursor: pointer; transition: background 0.15s; flex-shrink: 0; margin: 0; }
+  .sc-toggle input::after { content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px;
+    border-radius: 50%; background: #fff; transition: left 0.15s; box-shadow: 0 1px 2px rgba(0,0,0,0.25); }
+  .sc-toggle input:checked { background: var(--green); }
+  .sc-toggle input:checked::after { left: 21px; }
+  .sc-amt { display: flex; align-items: center; gap: 4px; color: var(--muted); }
+  .sc-amt input { width: 92px; padding: 8px; border: 1.5px solid var(--border); border-radius: 10px;
+    font-size: 16px; text-align: right; background: #fff; color: var(--brown); }
+  .sc-hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
 
   /* ── ROUTES ── */
   .route-switch {
@@ -655,6 +672,7 @@
   .inv-sent { margin-top: 8px; font-size: 13px; font-weight: 600; color: #35567f; }
   .inv-sent.yes { color: var(--green); }
   .inv-btn.inv-del { color: var(--red); border-color: var(--red-bg); }
+  .inv-btn.btn-dark { background: var(--brown); color: #fff; border-color: var(--brown); }
   .inv-lines { margin-top: 10px; font-size: 14px; }
   .inv-lines > div { display: flex; justify-content: space-between; align-items: center; padding: 3px 0; }
   .inv-credit { color: var(--green); }
@@ -719,6 +737,13 @@
   .ni-field select, .ni-field input { width: 100%; padding: 10px 12px; border: 1.5px solid var(--border); border-radius: 10px;
     font-family: 'DM Sans', sans-serif; font-size: 16px; color: var(--brown); background: #fff; }
   .ni-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+  .ni-results { max-height: 220px; overflow-y: auto; border: 1.5px solid var(--border); border-radius: 10px; background: #fff; }
+  .ni-results[hidden] { display: none; }
+  .ni-results button { display: block; width: 100%; text-align: left; padding: 10px 12px; border: none; border-bottom: 1px solid var(--border);
+    background: #fff; font-family: 'DM Sans', sans-serif; font-size: 15px; font-weight: 600; color: var(--brown); cursor: pointer; }
+  .ni-results button:last-child { border-bottom: none; }
+  .ni-results button small { display: block; font-size: 12px; font-weight: 400; color: var(--muted); }
+  .ni-results .ni-none { padding: 10px 12px; font-size: 13px; color: var(--muted); }
   .ni-name { font-size: 14px; font-weight: 600; color: var(--brown); min-width: 0; }
   .ni-name small { display: block; font-size: 12px; font-weight: 500; color: var(--muted); }
   .ni-sums > div { display: flex; justify-content: space-between; font-size: 14px; color: var(--muted); padding: 2px 0; }
@@ -868,8 +893,13 @@
 <div class="share-sheet" id="newInvSheet" hidden onclick="if (event.target === this) closeNewInvoice()">
   <div class="share-box">
     <div class="share-title">＋ New invoice</div>
-    <label class="ni-field">Store <select id="niStore" onchange="loadNewInvoice()"></select></label>
-    <label class="ni-field">Delivery date <input type="date" id="niDate" onchange="loadNewInvoice()"></label>
+    <label class="ni-field">Store
+      <input type="search" id="niSearch" placeholder="🔍 Search store or area" autocomplete="off" enterkeyhint="go"
+        oninput="niSearchStores()" onfocus="niSearchStores(true)" onkeydown="if (event.key === 'Enter') { event.preventDefault(); niPickFirst(); }">
+    </label>
+    <input type="hidden" id="niStore">
+    <div class="ni-results" id="niResults" hidden></div>
+    <label class="ni-field">Delivery date <input type="date" id="niDate" onchange="loadNewInvoice()" onfocus="document.getElementById('niResults').hidden = true"></label>
     <div class="ni-note" id="niNote" hidden></div>
     <div id="niProducts"></div>
     <div id="niCharges"></div>
@@ -977,9 +1007,9 @@
       <label>To <input type="date" id="invTo" onchange="loadInvoicesPage()"></label>
     </div>
     <div class="inv-quick">
-      <button onclick="setInvoiceRange('week')">This week</button>
       <button onclick="setInvoiceRange('lastweek')">Last week</button>
-      <button onclick="setInvoiceRange('month')">This month</button>
+      <button onclick="setInvoiceRange('lastmonth')">Last month</button>
+      <button onclick="setInvoiceRange('todate')">Till date</button>
     </div>
     <div class="inv-range">
       <div class="search-field">
@@ -1337,6 +1367,11 @@
         <input type="hidden" id="fPayment">
       </div>
       <div>
+        <label class="modal-label">Delivery charges on invoices</label>
+        <div class="store-charges" id="fCharges"></div>
+        <div class="sc-hint">Switch off to never charge this store. Leave the amount empty for the standard charge, or type the store's own.</div>
+      </div>
+      <div>
         <label class="modal-label">Delivery route</label>
         <div class="route-switch" id="fRouteSwitch"></div>
         <input type="hidden" id="fRoute">
@@ -1434,6 +1469,9 @@ function getProduct(id) {
 }
 
 // id and seq are interpolated into inline onclick handlers, so they must be integers
+// A store's own charge: null = use the standard one, else 0 or more
+const chargeOrNull = v => (v == null || v === '' || !(Number(v) >= 0) ? null : Math.round(Number(v) * 100) / 100);
+
 function normalizeStore(s) {
   const id = parseInt(s?.id, 10);
   const name = String(s?.name ?? '');
@@ -1450,6 +1488,8 @@ function normalizeStore(s) {
     seq: parseInt(s?.seq, 10) || id,
     route: Number(s?.route) === 2 ? 2 : 1,
     payment_mode: s?.payment_mode === 'online' ? 'online' : 'cash',
+    freight_fee: chargeOrNull(s?.freight_fee),
+    fuel_levy: chargeOrNull(s?.fuel_levy),
   };
 }
 
@@ -1610,14 +1650,19 @@ function productsSubtotal(storeId) {
 // Freight when the products come to less than the threshold, and the fuel
 // levy, on every store that has an order that day
 function deliveryCharges(storeId, subtotal = productsSubtotal(storeId)) {
-  return orderTotal(orders[storeId]) ? chargesFor(subtotal) : [];
+  return orderTotal(orders[storeId]) ? chargesFor(subtotal, STORES.find(s => s.id === Number(storeId))) : [];
 }
 
-// The charges on a delivery whose products come to `subtotal`
-function chargesFor(subtotal) {
+// A store's freight and fuel levy: its own if set (0 = none), else the standard ones
+const storeFreight = store => (store?.freight_fee ?? CHARGES.freight_fee);
+const storeFuelLevy = store => (store?.fuel_levy ?? CHARGES.fuel_levy);
+
+// The charges on a store's delivery whose products come to `subtotal`
+function chargesFor(subtotal, store) {
   const charges = [];
-  if (CHARGES.freight_fee > 0 && subtotal < CHARGES.freight_under) charges.push({ label: 'Freight', amount: CHARGES.freight_fee });
-  if (CHARGES.fuel_levy > 0) charges.push({ label: 'Fuel levy', amount: CHARGES.fuel_levy });
+  const freight = storeFreight(store), fuel = storeFuelLevy(store);
+  if (freight > 0 && subtotal < CHARGES.freight_under) charges.push({ label: 'Freight', amount: freight });
+  if (fuel > 0) charges.push({ label: 'Fuel levy', amount: fuel });
   return charges;
 }
 
@@ -2769,6 +2814,7 @@ function openAddStore() {
   document.getElementById('fAddress').value = '';
   ['fContact', 'fPhone', 'fEmail', 'fAbn'].forEach(f => document.getElementById(f).value = '');
   setFormPayment('cash');
+  setFormCharges(null);
   setFormRoute(currentRoute);
   document.getElementById('fSeq').value = routeIds(currentRoute).length + 1;
   document.getElementById('deleteStoreBtn').style.display = 'none';
@@ -2791,6 +2837,7 @@ function openEditStore(id) {
   document.getElementById('fEmail').value = store.email || '';
   document.getElementById('fAbn').value = store.abn || '';
   setFormPayment(store.payment_mode);
+  setFormCharges(store);
   setFormRoute(routeOf(store));
   document.getElementById('fSeq').value = routeIds(routeOf(store)).indexOf(id) + 1;
   document.getElementById('deleteStoreBtn').style.display = 'block';
@@ -2803,6 +2850,36 @@ function setFormPayment(mode) {
   document.getElementById('fPaySwitch').innerHTML = Object.entries(PAY_MODES).map(([m, label]) => `
     <button type="button" class="route-opt${m === mode ? ' on' : ''}" aria-pressed="${m === mode}"
       onclick="setFormPayment('${m}')">${label}</button>`).join('');
+}
+
+// Store form: freight / fuel levy switches. Off = 0, on + empty = standard, on + amount = the store's own
+const CHARGE_KINDS = [['freight_fee', 'Freight', 'fFreight'], ['fuel_levy', 'Fuel levy', 'fFuel']];
+function setFormCharges(store) {
+  document.getElementById('fCharges').innerHTML = CHARGE_KINDS.map(([k, label, id]) => {
+    const own = store?.[k] ?? null, on = own !== 0, std = CHARGES[k] || 0;
+    return `<div class="sc-row${on ? '' : ' off'}">
+      <label class="sc-toggle"><input type="checkbox" id="${id}On"${on ? ' checked' : ''}
+        onchange="this.closest('.sc-row').classList.toggle('off', !this.checked); document.getElementById('${id}').disabled = !this.checked"
+        aria-label="Charge ${label.toLowerCase()}">${label}</label>
+      <span class="sc-amt">$<input type="number" inputmode="decimal" step="0.01" min="0" id="${id}"
+        value="${own > 0 ? own.toFixed(2) : ''}" placeholder="${std.toFixed(2)}"${on ? '' : ' disabled'}
+        aria-label="${label} amount (empty = standard ${std.toFixed(2)})"></span>
+    </div>`;
+  }).join('');
+}
+
+// undefined = invalid amount
+function readFormCharges() {
+  const out = {};
+  for (const [k, label, id] of CHARGE_KINDS) {
+    if (!document.getElementById(`${id}On`).checked) { out[k] = 0; continue; }
+    const raw = document.getElementById(id).value.trim();
+    if (raw === '') { out[k] = null; continue; }
+    const n = Number(raw);
+    if (!(n >= 0 && n < 100000)) { showToast(`Enter a valid ${label.toLowerCase()} amount`); return undefined; }
+    out[k] = Math.round(n * 100) / 100;
+  }
+  return out;
 }
 
 function setFormRoute(r) {
@@ -2854,6 +2931,8 @@ async function saveStore() {
   const email   = document.getElementById('fEmail').value.trim();
   if (email && !validEmail(email)) { showToast('Enter a valid email, e.g. accounts@store.com.au'); return; }
   if (phone && !waNumber(phone)) { showToast('Enter a valid phone number, e.g. 0412 345 678'); return; }
+  const charges = readFormCharges();
+  if (!charges) return;
   const seqIn   = parseInt(document.getElementById('fSeq').value, 10);
   const editId  = parseInt(document.getElementById('editStoreId').value, 10);
   if (_busy) return;
@@ -2863,6 +2942,9 @@ async function saveStore() {
     const route = Number(document.getElementById('fRoute').value) === 2 ? 2 : 1;
     const payment_mode = document.getElementById('fPayment').value === 'online' ? 'online' : 'cash';
     const fields = { name, area, address, contact_name, phone, email, abn, route, payment_mode };
+    // Own charges only when changed (so saving a store works before schema.sql adds them)
+    const was = STORES.find(s => s.id === editId);
+    for (const [k, v] of Object.entries(charges)) if (v !== (was?.[k] ?? null)) fields[k] = v;
     const current = sortedStores().map(s => s.id);
     let id = editId;
     if (id) {

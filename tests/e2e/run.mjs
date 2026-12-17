@@ -223,15 +223,36 @@ await evaluate(`(async () => {
 await shot('invoices-fab.png');
 await evaluate(`(async () => {
   openNewInvoice();
-  document.getElementById('niStore').value = '9';
   document.getElementById('niDate').value = addDays(currentDate, 3);
+  niPickStore(9);
   await loadNewInvoice();
   niChange(PRODUCTS[0].id, 1); niChange(PRODUCTS[0].id, 1); niSet(PRODUCTS[2].id, 5);
   document.getElementById('ni-' + PRODUCTS[2].id).value = 5;
   await new Promise(r => setTimeout(r, 300));
 })()`);
 await shot('new-invoice.png');
-await evaluate(`closeNewInvoice()`);
+await evaluate(`(async () => {
+  document.getElementById('niSearch').value = 'black'; niSearchStores();
+  await new Promise(r => setTimeout(r, 200));
+})()`);
+await shot('new-invoice-search.png');
+await evaluate(`(async () => {
+  closeNewInvoice(); showPage('stores'); openEditStore(4);
+  document.getElementById('fFuelOn').click(); document.getElementById('fFreight').value = '3.50';
+  document.getElementById('fCharges').scrollIntoView({ block: 'center' });
+  await new Promise(r => setTimeout(r, 200));
+})()`);
+await shot('store-charges.png');
+await evaluate(`(async () => {
+  closeStoreModal(); showPage('invoices');
+  document.getElementById('invFrom').value = currentDate; document.getElementById('invTo').value = currentDate;
+  await loadInvoicesPage();
+  INV.open = '4|' + currentDate; INV.charges = INV.open; renderInvoiceList();
+  document.getElementById('icFreight').scrollIntoView({ block: 'center' });
+  await new Promise(r => setTimeout(r, 200));
+})()`);
+await shot('invoice-charges.png');
+await evaluate(`INV.charges = null; INV.open = null; renderInvoiceList()`);
 // The invoices PDF exactly as the app makes it
 const pdfB64 = await evaluate(`(async () => {
   closeStoreModal(); window.confirm = () => true;

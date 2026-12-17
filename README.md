@@ -133,6 +133,14 @@ date and page numbers.
   (0 turns a charge off). The app picks up the change when it's next opened.
   An invoice not yet saved uses the current setting; a saved invoice keeps
   the charges it was saved with (see Saved invoices below).
+- **A store's own charges:** Stores → edit store → **Delivery charges on
+  invoices**. Switch Freight or Fuel levy off to never charge that store, or
+  type the store's own amount (empty = the standard charge). Its invoices,
+  stop amounts and totals use them from then on. Freight still only applies
+  under the freight threshold. Saved invoices keep what they were saved with.
+- **Change charges on one saved invoice** (admin): open it in the Invoices
+  list → **🚚 Freight / fuel levy**, switch either off or change the amount,
+  then **Save charges**. The total, balance and PDF follow.
 - **Tax** prints as "Tax (GST-free) $0.00", and the due date is **C.O.D.**
 - **Payment mode:** each store is Cash or Online (Stores → edit store; new
   and existing stores start on Cash). It prints in a dark bar under Balance
@@ -174,19 +182,21 @@ date and page numbers.
   The top line counts them (e.g. "3 sent · 1 not sent"), the status filter
   has **Sent to the store** / **Not sent yet**, and an opened invoice says
   when it was sent. Customers → Unpaid shows ✓ sent / not sent too.
-- **Find invoices** by date range (This week / Last week / This month or any
-  dates), store name and status. **Preview** / **Save PDF** / **Print** make
+- **Find invoices** by date range (**Last week**, **Last month**, **Till
+  date** = from the tracking start to today, or any dates; it opens on Till
+  date), store name and status. **Preview** / **Save PDF** / **Print** make
   one PDF of the whole list as shown (oldest day first, each day in delivery
   order); the buttons on one invoice do just that invoice.
 - **＋ New invoice on the go** (admin): the round **＋** button at the bottom
-  right of the Invoices tab. Choose the store, the delivery date (today to
+  right of the Invoices tab. Search for the store (name, area or address; tap
+  it, or Enter picks the first match), choose the delivery date (today to
   start with) and the quantities, then **Create invoice**. It saves that
   store's order for the day (an order that's already there is shown and
   changed; a product set to 0 comes off it) and then saves the invoice, which
   opens in the list ready for 💬 / ✉️. Prices are the store's own prices, or
   the ones already saved with the order. If the invoice for that store and day
   is already saved, the form says so: give a credit, or unlock it first.
-  **Freight** and **Fuel levy** start at your standard charges. Type a
+  **Freight** and **Fuel levy** start at the store's usual charges. Type a
   different amount, or tap ✕ to remove one (empty puts the standard charge
   back). The total updates as you go, and the saved invoice keeps those
   charges. Unlocking it later puts the standard charges back when it's next

@@ -298,10 +298,12 @@
               const storeId = Number(sid);
               if (db.invoices.some(i => i.store_id === storeId && i.delivery_date === d)) continue;
               const sub = cents(ls.reduce((t, l) => t + l.qty * (l.unit_price || 0), 0));
-              const fr = s.freight_fee > 0 && sub < s.freight_under ? s.freight_fee : 0;
+              const st = db.stores.find(x => x.id === storeId);
+              const ffee = st.freight_fee ?? s.freight_fee, fuel = st.fuel_levy ?? s.fuel_levy;  // the store's own, else standard
+              const fr = ffee > 0 && sub < s.freight_under ? ffee : 0;
               const inv = { id: nextId.invoices++, store_id: storeId, delivery_date: d,
                 number: d.slice(2).replaceAll('-', '') + '-' + String(storeId).padStart(3, '0'),
-                subtotal: sub, freight: fr, fuel_levy: s.fuel_levy, total: cents(sub + fr + s.fuel_levy),
+                subtotal: sub, freight: fr, fuel_levy: fuel, total: cents(sub + fr + fuel),
                 payment_mode: db.stores.find(x => x.id === storeId).payment_mode, issued_at: new Date().toISOString(), sent_at: null };
               db.invoices.push(inv);
               db.invoice_credits.filter(c => c.store_id === storeId && c.delivery_date == null && c.given_on <= d).forEach(c => { c.delivery_date = d; });

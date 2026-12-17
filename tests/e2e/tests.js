@@ -550,8 +550,27 @@ window.runTests = async function () {
       const pick = async (store, date) => { $('niStore').value = String(store); $('niDate').value = date; await loadNewInvoice(); };
       openNewInvoice();
       await until(() => !$('newInvSheet').hidden);
-      ok('form: stores listed, date set, nothing chosen yet', $('niStore').options.length === sortedStores().length + 1
+      ok('form: store search box, date set, nothing chosen yet', $('niSearch').type === 'search' && !$('niStore').value
         && !!$('niDate').value && $('niCreate').disabled && !$('niProducts').children.length);
+      // searching for the store
+      const results = () => [...$('niResults').querySelectorAll('button')];
+      $('niSearch').focus(); niSearchStores(true);
+      ok('search: every store listed before typing', !$('niResults').hidden && results().length === Math.min(sortedStores().length, 30), results().length);
+      $('niSearch').value = 'uma'; niSearchStores();
+      ok('search: typing narrows it down', results().length === 1 && /Uma Mart/.test(text(results()[0])), results().map(text));
+      $('niSearch').value = 'zzzz'; niSearchStores();
+      ok('search: says when nothing matches', !results().length && /No store matches/.test(text($('niResults'))));
+      $('niSearch').value = 'uma'; niSearchStores();
+      results()[0].click();
+      await until(() => $('niProducts').children.length > 0);
+      ok('search: tapping a store chooses it and shows its products', $('niStore').value === '7' && $('niSearch').value.startsWith('Uma Mart')
+        && $('niResults').hidden && $('niProducts').querySelectorAll('.ni-row').length === PRODUCTS.length);
+      $('niSearch').value = 'Uma Mar'; niSearchStores();
+      await until(() => !$('niProducts').children.length);
+      ok('search: changing the text un-chooses the store', !$('niStore').value && !$('niProducts').children.length);
+      $('niSearch').value = 'blacktown'; niSearchStores(); niPickFirst();
+      await until(() => !!$('niStore').value);
+      ok('search: Enter picks the first match', storeById($('niStore').value)?.area === 'Blacktown', $('niStore').value);
       // a day that already has a saved invoice can't change here
       await pick(7, D);
       ok('a saved invoice: says so, nothing can change', !$('niNote').hidden && new RegExp(`Invoice ${yymmdd}-007 .* already saved`).test($('niNote').textContent)
@@ -717,8 +736,73 @@ window.runTests = async function () {
       await createInvoice();
       const inv10 = M.db.invoices.find(i => i.store_id === 10 && i.delivery_date === D4);
       ok('charges left alone: the standard ones', inv10?.freight === 5 && inv10?.fuel_levy === 2, inv10);
+      // ── a store's own charges (Stores → edit), and changing them on a saved invoice
+      showPage('stores');
+      openEditStore(9);
+      const scRows = () => [...document.querySelectorAll('#fCharges .sc-row')];
+      ok('store form: Freight and Fuel levy switches, on, standard amounts as hints', scRows().length === 2
+        && $('fFreightOn').checked && $('fFuelOn').checked && $('fFreight').value === '' && $('fFreight').placeholder === '5.00'
+        && $('fFuel').placeholder === '2.00', scRows().map(text));
+      $('fFuel').value = '-3';
+      await saveStore();
+      ok('store form: a bad amount is refused', /valid fuel levy amount/.test(toast()) && dbStore(9).fuel_levy == null, toast());
+      $('fFreightOn').checked = false; $('fFreightOn').dispatchEvent(new Event('change'));
+      ok('switching off greys out the amount', $('fFreight').disabled && scRows()[0].classList.contains('off'));
+      $('fFuel').value = '1.5';
+      await saveStore();
+      ok('store saved with no freight and its own fuel levy', dbStore(9).freight_fee === 0 && dbStore(9).fuel_levy === 1.5
+        && storeById(9).freight_fee === 0 && storeById(9).fuel_levy === 1.5, dbStore(9));
+      openEditStore(9);
+      ok('store form shows them again', !$('fFreightOn').checked && $('fFreight').disabled && $('fFuelOn').checked && $('fFuel').value === '1.50');
+      closeStoreModal();
+      ok('drafts use the store\'s own charges', JSON.stringify(chargesFor(10, storeById(9))) === JSON.stringify([{ label: 'Fuel levy', amount: 1.5 }])
+        && JSON.stringify(chargesFor(10, storeById(10))) === JSON.stringify([{ label: 'Freight', amount: 5 }, { label: 'Fuel levy', amount: 2 }]));
+      await openInv();
+      const D5 = addDays(D, 5);
+      openNewInvoice();
+      niPickStore(9); $('niDate').value = D5; await loadNewInvoice();
+      niSet(p0, 1);
+      ok('＋ form starts with the store\'s own charges', $('niCh-freight').value === '0.00' && $('niCh-fuel').value === '1.50');
+      await createInvoice();
+      const inv9b = M.db.invoices.find(i => i.store_id === 9 && i.delivery_date === D5);
+      ok('its saved invoice: no freight, fuel levy $1.50', inv9b?.freight === 0 && inv9b?.fuel_levy === 1.5, inv9b);
+      // change charges on a saved invoice (store 10, from above: freight $5, fuel levy $2)
+      $('invFrom').value = D4; $('invTo').value = D4; await loadInvoicesPage();
+      const k10 = `10|${D4}`;
+      INV.open = null; toggleInvoice(k10);
+      const chBtn = [...document.querySelectorAll('#invList .inv-detail .inv-actions button')].find(b => /Freight \/ fuel levy/.test(text(b)));
+      ok('saved invoice: 🚚 Freight / fuel levy button (admin)', !!chBtn);
+      openInvoiceCharges(k10);
+      ok('its form: both on, with the amounts on the invoice', $('icFreightOn').checked && $('icFreight').value === '5.00'
+        && $('icFuelOn').checked && $('icFuel').value === '2.00');
+      $('icFuelOn').checked = false; invChargeSwitch('icFuel', false, 2);
+      $('icFreight').value = '3.5';
+      await saveInvoiceCharges(k10);
+      const inv10b = M.db.invoices.find(i => i.store_id === 10 && i.delivery_date === D4);
+      ok('saved: freight $3.50, no fuel levy, total follows', inv10b.freight === 3.5 && inv10b.fuel_levy === 0
+        && inv10b.total === cents(inv10b.subtotal + 3.5) && invRow(k10).total === inv10b.total && /charges saved/.test(toast()), [inv10b, toast()]);
+      INV.open = null; toggleInvoice(k10); openInvoiceCharges(k10);
+      $('icFuelOn').checked = true; invChargeSwitch('icFuel', true, 2);
+      ok('switching a charge back on fills in the store\'s usual amount', $('icFuel').value === '2.00' && !$('icFuel').disabled);
+      INV.charges = null;
+      M.db.stores.find(s => s.id === 9).freight_fee = null; M.db.stores.find(s => s.id === 9).fuel_levy = null;
       Object.assign(M.db.business_settings[0], { fuel_levy: keepCh.fuel_levy, freight_fee: keepCh.freight_fee, freight_under: keepCh.freight_under });
       await refreshCatalog();
+      await openInv();
+    }
+
+    // ── Date buttons: Last week, Last month, Till date
+    {
+      showPage('invoices');
+      ok('date buttons: Last week, Last month, Till date', [...document.querySelectorAll('.inv-quick button')].map(text).join() === 'Last week,Last month,Till date',
+        [...document.querySelectorAll('.inv-quick button')].map(text));
+      const today = isoDate(new Date());
+      await setInvoiceRange('lastmonth');
+      const lastDay = (() => { const d = parseIsoDate(today.slice(0, 8) + '01'); d.setDate(0); return isoDate(d); })();
+      ok('Last month: the 1st to the last day of last month', $('invFrom').value === lastDay.slice(0, 8) + '01' && $('invTo').value === lastDay,
+        [$('invFrom').value, $('invTo').value]);
+      await setInvoiceRange('todate');
+      ok('Till date: from the tracking start to today (or the delivery day shown)', $('invFrom').value === ACCOUNTS_START && $('invTo').value === (currentDate > today ? currentDate : today), [$('invFrom').value, $('invTo').value]);
       await openInv();
     }
 

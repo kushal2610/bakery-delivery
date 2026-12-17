@@ -57,7 +57,7 @@ function liveRec(storeId, date, rows, credits) {
     name: productName(r.product_id), qty: Number(r.qty), price: r.unit_price == null ? null : Number(r.unit_price), amount: Number(r.amount),
   }));
   const subtotal = cents(lines.reduce((sum, l) => sum + l.amount, 0));
-  const charges = chargesFor(subtotal);
+  const charges = chargesFor(subtotal, store);
   return {
     storeId, date, no: invoiceNumber(date, storeId), store, invoiceId: null, sentAt: null,
     lines, subtotal, charges, credits, total: cents(charges.reduce((sum, c) => sum + c.amount, subtotal)), paymentMode: store.payment_mode,
@@ -1034,14 +1034,25 @@ const INV_STATUS = {
   untracked: { label: 'Before tracking', cls: 'muted' },
 };
 
-function setInvoiceRange(kind) {
+// Last week (Mon-Sun), last month, or till date (from the tracking start, else
+// the start of this month, to today)
+async function setInvoiceRange(kind) {
   const today = isoDate(new Date());
   const dow = (parseIsoDate(today).getDay() + 6) % 7;  // Monday = 0
   let from, to;
-  if (kind === 'month') {
-    from = today.slice(0, 8) + '01';
-    const d = parseIsoDate(from); d.setMonth(d.getMonth() + 1); d.setDate(0);
+  if (kind === 'lastmonth') {
+    const d = parseIsoDate(today.slice(0, 8) + '01'); d.setDate(0);  // last day of last month
     to = isoDate(d);
+    from = to.slice(0, 8) + '01';
+  } else if (kind === 'todate') {
+    if (!ACCOUNTS_START) {
+      const before = document.getElementById('invFrom').value + document.getElementById('invTo').value;
+      await loadAccountsStart();
+      // dates picked meanwhile win
+      if (document.getElementById('invFrom').value + document.getElementById('invTo').value !== before) return;
+    }
+    to = currentDate > today ? currentDate : today;  // includes tomorrow's deliveries once the app has moved on to them
+    from = ACCOUNTS_START && ACCOUNTS_START <= to ? ACCOUNTS_START : today.slice(0, 8) + '01';
   } else {
     from = addDays(today, -dow - (kind === 'lastweek' ? 7 : 0));
     to = addDays(from, 6);
@@ -1058,7 +1069,7 @@ function showInvoicesPage() {
   sel.value = [...sel.options].some(o => o.value === keep) ? keep : 'all';
   if (!isAdmin()) INV.view = 'invoices';
   showInvoiceView();
-  if (!document.getElementById('invFrom').value) setInvoiceRange('week');
+  if (!document.getElementById('invFrom').value) setInvoiceRange('todate');
   else loadInvoicesPage();
 }
 
@@ -1129,7 +1140,7 @@ async function loadInvoicesPage() {
     x.store = storeById(x.storeId);
     x.no = x.inv?.number || invoiceNumber(x.date, x.storeId);
     x.total = x.inv ? Number(x.inv.total)
-      : x.live == null ? 0 : cents(chargesFor(x.live).reduce((t, c) => t + c.amount, x.live));
+      : x.live == null ? 0 : cents(chargesFor(x.live, x.store).reduce((t, c) => t + c.amount, x.live));
     x.credit = cents(x.credits.reduce((t, c) => t + c.amount, 0));
     x.net = cents(x.total - x.credit);
     x.status = x.inv ? 'issued' : isTracked(x.date) ? 'draft' : 'untracked';
@@ -1257,11 +1268,13 @@ function invoiceDetail(x) {
       <input type="text" id="crReason" maxlength="200" placeholder="Reason, e.g. 2 packs returned">
       <button class="inv-btn" onclick="addCredit('${x.key}')">Give credit</button>
     </div>` : ''}
+    ${isAdmin() && x.inv && INV.charges === x.key ? invoiceChargesForm(x) : ''}
     <div class="inv-actions">
       ${x.live != null || x.inv ? `${sendButtons(x)}<button class="inv-btn" onclick="previewInvoice('${x.key}')">👁 Preview &amp; send</button>
         <button class="inv-btn" onclick="invoicePdf('${x.key}')">📄 Save PDF</button>` : ''}
       ${isAdmin() && (x.payStatus === 'unpaid' || x.payStatus === 'part')
         ? `<button class="inv-btn" onclick="markInvoicePaid('${x.key}')">✓ Mark paid</button>` : ''}
+      ${isAdmin() && x.inv && INV.charges !== x.key ? `<button class="inv-btn" onclick="openInvoiceCharges('${x.key}')">🚚 Freight / fuel levy</button>` : ''}
       ${isAdmin() && x.inv ? `<button class="inv-btn" onclick="unlockInvoice('${x.key}')">🔓 Unlock</button>` : ''}
       ${isAdmin() && (x.live != null || x.inv) ? `<button class="inv-btn inv-del" onclick="deleteInvoice('${x.key}')">🗑 Delete</button>` : ''}
     </div>
@@ -1277,7 +1290,65 @@ const sendButtons = x => Object.entries(CHANNELS).map(([ch, c]) => {
 
 function toggleInvoice(key) {
   INV.open = INV.open === key ? null : key;
+  INV.charges = null;
   renderInvoiceList();
+}
+
+// Admin: switch a saved invoice's freight / fuel levy off, or change the amount
+const INV_CHARGES = [['freight', 'Freight', 'icFreight'], ['fuel_levy', 'Fuel levy', 'icFuel']];
+function invoiceChargesForm(x) {
+  const usual = { freight: storeFreight(x.store) || 0, fuel_levy: storeFuelLevy(x.store) || 0 };
+  return `<div class="inv-h">Freight and fuel levy on this invoice</div>
+    <div class="store-charges">${INV_CHARGES.map(([k, label, id]) => {
+      const amt = Number(x.inv[k]) || 0, on = amt > 0;
+      return `<div class="sc-row${on ? '' : ' off'}">
+        <label class="sc-toggle"><input type="checkbox" id="${id}On"${on ? ' checked' : ''}
+          onchange="invChargeSwitch('${id}', this.checked, ${usual[k]})" aria-label="Charge ${label.toLowerCase()}">${label}</label>
+        <span class="sc-amt">$<input type="number" inputmode="decimal" step="0.01" min="0" id="${id}"
+          value="${on ? amt.toFixed(2) : ''}" placeholder="${usual[k].toFixed(2)}"${on ? '' : ' disabled'} aria-label="${label} amount"></span>
+      </div>`;
+    }).join('')}</div>
+    <div class="inv-actions">
+      <button class="inv-btn btn-dark" onclick="saveInvoiceCharges('${x.key}')">Save charges</button>
+      <button class="inv-btn" onclick="INV.charges = null; renderInvoiceList()">Cancel</button>
+    </div>`;
+}
+
+function openInvoiceCharges(key) {
+  INV.charges = key;
+  renderInvoiceList();
+}
+
+// Switching a charge on fills in the store's usual amount
+function invChargeSwitch(id, on, usual) {
+  const input = document.getElementById(id);
+  input.closest('.sc-row').classList.toggle('off', !on);
+  input.disabled = !on;
+  if (on && !(Number(input.value) > 0)) input.value = usual > 0 ? usual.toFixed(2) : '';
+  if (on) input.focus();
+}
+
+async function saveInvoiceCharges(key) {
+  const x = invRow(key);
+  if (!x?.inv || INV.busy) return;
+  const val = {};
+  for (const [k, label, id] of INV_CHARGES) {
+    if (!document.getElementById(`${id}On`).checked) { val[k] = 0; continue; }
+    const n = Number(document.getElementById(id).value);
+    if (!(n >= 0 && n < 100000) || document.getElementById(id).value.trim() === '') { showToast(`Enter the ${label.toLowerCase()} amount, or switch it off`); return; }
+    val[k] = cents(n);
+  }
+  INV.busy = true;
+  try {
+    const res = await dbCall(sb.rpc('set_invoice_charges', { p_id: x.inv.id, p_freight: val.freight, p_fuel_levy: val.fuel_levy }));
+    if (!res.ok) return;
+    INV.charges = null;
+    const total = cents(Number(x.inv.subtotal) + val.freight + val.fuel_levy);
+    showToast(`${x.no}: charges saved, total now ${money(total)} ✓`);
+    await loadInvoicesPage();
+    const biz = await loadBusiness();  // its updated PDF for Google Drive
+    if (biz) archiveInvoices(await invoiceRecs([{ storeId: x.storeId, date: x.date }], false), biz);
+  } finally { INV.busy = false; }
 }
 
 const invRow = key => INV.rows.find(x => x.key === key);
@@ -1426,20 +1497,60 @@ const NI_CHARGES = [['freight', 'Freight'], ['fuel', 'Fuel levy']];
 
 function openNewInvoice() {
   if (!isAdmin()) return;
-  const sel = document.getElementById('niStore');
-  const keep = sel.value;
-  sel.innerHTML = '<option value="">Choose a store…</option>' + [...sortedStores()]
-    .sort((a, b) => routeOf(a) - routeOf(b) || bySeq(a, b))
-    .map(s => `<option value="${s.id}">${safeText(s.name)}${s.area ? ` · ${safeText(s.area)}` : ''}</option>`).join('');
-  sel.value = [...sel.options].some(o => o.value === keep) ? keep : '';
+  const keep = storeById(document.getElementById('niStore').value);
+  const active = keep && sortedStores().some(s => s.id === keep.id);
+  document.getElementById('niStore').value = active ? keep.id : '';
+  document.getElementById('niSearch').value = active ? niStoreLabel(keep) : '';
+  document.getElementById('niResults').hidden = true;
   document.getElementById('niDate').value ||= isoDate(new Date());
   document.getElementById('newInvSheet').hidden = false;
   loadNewInvoice();
+  if (!active) setTimeout(() => document.getElementById('niSearch').focus(), 50);
 }
 
 function closeNewInvoice() {
   NEWINV.seq++;
   document.getElementById('newInvSheet').hidden = true;
+}
+
+// Store search: every word typed must appear in the name, area or address
+const niStoreLabel = s => `${s.name}${s.area ? ` · ${s.area}` : ''}`;
+function niMatches() {
+  const terms = normalizeSearch(document.getElementById('niSearch').value).split(' ').filter(Boolean);
+  return [...sortedStores()].sort((a, b) => routeOf(a) - routeOf(b) || bySeq(a, b))
+    .filter(s => terms.every(t => storeSearchText(s).includes(t)));
+}
+
+function niSearchStores(focusing) {
+  const input = document.getElementById('niSearch'), box = document.getElementById('niResults');
+  const chosen = storeById(document.getElementById('niStore').value);
+  if (chosen && input.value === niStoreLabel(chosen)) {
+    if (!focusing) return;
+    input.select();  // tap on the chosen store: ready to search again
+  } else if (chosen) {
+    document.getElementById('niStore').value = '';  // typing again: choose again
+    loadNewInvoice();
+  }
+  const list = chosen && input.value === niStoreLabel(chosen) ? [...sortedStores()] : niMatches();
+  box.innerHTML = list.length ? list.slice(0, 30).map(s => `<button type="button" onclick="niPickStore(${s.id})">${safeText(s.name)}
+      <small>${safeText([s.area, s.address].filter(Boolean).join(' · ') || ROUTES[routeOf(s)].label)}</small></button>`).join('')
+    : '<div class="ni-none">No store matches</div>';
+  box.hidden = false;
+}
+
+function niPickStore(id) {
+  const s = storeById(id);
+  if (!s) return;
+  document.getElementById('niStore').value = s.id;
+  document.getElementById('niSearch').value = niStoreLabel(s);
+  document.getElementById('niResults').hidden = true;
+  document.getElementById('niSearch').blur();
+  loadNewInvoice();
+}
+
+function niPickFirst() {
+  const first = niMatches()[0];
+  if (first) niPickStore(first.id);
 }
 
 // The chosen store's order, prices and invoice on the chosen date
@@ -1504,11 +1615,11 @@ function niCharge(k, v, fill) {
   renderNewInvoiceSums();
 }
 
-// The standard charges for a sub-total (as on every invoice; see chargesFor)
-const standardCharges = subtotal => ({
-  freight: CHARGES.freight_fee > 0 && subtotal < CHARGES.freight_under ? CHARGES.freight_fee : 0,
-  fuel: CHARGES.fuel_levy > 0 ? CHARGES.fuel_levy : 0,
-});
+// The store's usual charges for a sub-total (as on its invoices; see chargesFor)
+function standardCharges(subtotal, store) {
+  const freight = storeFreight(store), fuel = storeFuelLevy(store);
+  return { freight: freight > 0 && subtotal < CHARGES.freight_under ? freight : 0, fuel: fuel > 0 ? fuel : 0 };
+}
 
 function niChange(pid, delta) {
   niSet(pid, (NEWINV.qty[pid] || 0) + delta);
@@ -1527,7 +1638,7 @@ function newInvoiceTotals() {
   const lines = PRODUCTS.filter(p => NEWINV.qty[p.id] > 0)
     .map(p => ({ p, qty: NEWINV.qty[p.id], price: niPrice(storeId, p.id) }));
   const subtotal = cents(lines.reduce((t, l) => t + l.qty * (l.price || 0), 0));
-  const std = standardCharges(subtotal);
+  const std = standardCharges(subtotal, storeById(storeId));
   const ch = { freight: NEWINV.charge.freight ?? std.freight, fuel: NEWINV.charge.fuel ?? std.fuel };
   const custom = NEWINV.charge.freight != null || NEWINV.charge.fuel != null;
   const charges = !lines.length ? [] : NI_CHARGES.filter(([k]) => ch[k] > 0).map(([k, label]) => ({ label, amount: ch[k] }));
